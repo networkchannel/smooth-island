@@ -46,7 +46,7 @@ choice!(MotionStyle { Springy, Calm });
 choice!(MotionSpeed { Normal, Relaxed, Snappy });
 choice!(Clock { Auto, H24, H12 });
 choice!(Units { Celsius, Fahrenheit });
-choice!(Lang { Auto, En, Pl });
+choice!(Lang { Auto, En, Fr, Pl });
 choice!(Size { Normal, Small, Large, Larger });
 choice!(Engine { Google, DuckDuckGo, Bing, Brave });
 
@@ -154,12 +154,14 @@ pub struct Look {
     pub speed: MotionSpeed,
     pub marquee: bool,
     pub album_colour: bool,
+    pub animated_wallpaper: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Bar {
     pub edge: Edge,
+    pub dynamic_island: bool,
     pub order: Vec<Island>,
     pub all_screens: bool,
     pub hide: Hide,
@@ -277,6 +279,7 @@ impl Default for Look {
             speed: MotionSpeed::Normal,
             marquee: true,
             album_colour: true,
+            animated_wallpaper: false,
         }
     }
 }
@@ -285,6 +288,7 @@ impl Default for Bar {
         use Island::*;
         Self {
             edge: Edge::Bottom,
+            dynamic_island: false,
             order: vec![Disk, Memory, Cpu, Status, Pill, Apps, Ai],
             all_screens: true,
             hide: Hide::Never,

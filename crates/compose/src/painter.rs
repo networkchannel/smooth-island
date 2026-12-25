@@ -441,7 +441,7 @@ impl<'a> Painter<'a> {
         }
     }
     /// Black pixels of a rounded, blurred box: the shadow texture.
-    pub(crate) fn raw(&self, w: u32, h: u32, bgra: &[u8]) {
+    pub fn raw(&self, w: u32, h: u32, bgra: &[u8]) {
         let b = Bitmap { w, h, bgra: bgra.to_vec(), gpu: RefCell::new(None) };
         if let Some(img) = self.upload(&b) {
             unsafe { self.dc.DrawBitmap(&img, Some(&r(rect(0.0, 0.0, w as f32 / self.scale, h as f32 / self.scale))), 1.0, D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, None, None) }

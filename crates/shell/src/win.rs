@@ -323,9 +323,23 @@ pub fn capture(h: Option<isize>) {
 /// Take the keyboard.
 pub fn focus(h: isize) {
     unsafe {
+        let target = hwnd(h);
         smooth_platform::util::earn_foreground();
-        let _ = SetForegroundWindow(hwnd(h));
-        let _ = SetFocus(Some(hwnd(h)));
+        let _ = SetForegroundWindow(target);
+        if GetForegroundWindow() != target {
+            let fg = GetForegroundWindow();
+            let fg_tid = if fg.is_invalid() { 0 } else { GetWindowThreadProcessId(fg, None) };
+            let cur_tid = windows::Win32::System::Threading::GetCurrentThreadId();
+            let attached = fg_tid != 0 && fg_tid != cur_tid && windows::Win32::System::Threading::AttachThreadInput(cur_tid, fg_tid, true).as_bool();
+            let _ = BringWindowToTop(target);
+            let _ = SetForegroundWindow(target);
+            let _ = SetFocus(Some(target));
+            if attached {
+                let _ = windows::Win32::System::Threading::AttachThreadInput(cur_tid, fg_tid, false);
+            }
+        } else {
+            let _ = SetFocus(Some(target));
+        }
     }
 }
 pub fn held(k: VIRTUAL_KEY) -> bool {

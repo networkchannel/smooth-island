@@ -142,6 +142,7 @@ pub struct SystemLook {
     pub transparency: bool,
     pub animations: bool,
     pub h24: bool,
+    pub french: bool,
     pub polish: bool,
 }
 pub fn system_look() -> SystemLook {
@@ -157,6 +158,7 @@ pub fn system_look() -> SystemLook {
             transparency: reg_u32(HKEY_CURRENT_USER, P, "EnableTransparency") != Some(0),
             animations: anim.as_bool(),
             h24,
+            french: windows::Win32::Globalization::GetUserDefaultUILanguage() & 0x3ff == 0x0c || text(&lang).starts_with("fr"),
             polish: windows::Win32::Globalization::GetUserDefaultUILanguage() & 0x3ff == 0x15 || text(&lang).starts_with("pl"),
         }
     }
@@ -214,6 +216,10 @@ pub fn cursor() -> (i32, i32) {
 /// Whether a key was pressed since this was last asked, whoever has the keyboard.
 pub fn pressed(k: VIRTUAL_KEY) -> bool {
     unsafe { GetAsyncKeyState(k.0 as i32) != 0 }
+}
+/// Whether a key or mouse button is currently held down, whoever has the keyboard.
+pub fn down(k: VIRTUAL_KEY) -> bool {
+    unsafe { GetAsyncKeyState(k.0 as i32) < 0 }
 }
 pub fn monitor_at(x: i32, y: i32) -> isize {
     unsafe { MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONEAREST).0 as isize }

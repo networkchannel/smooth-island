@@ -226,6 +226,21 @@ fn mask_key() {
     }
 }
 
+/// Build an atomic `[0xE8 down, 0xE8 up, vk up]` sequence so Explorer never sees
+/// a lone `VK_LWIN`/`VK_RWIN` release before the dummy mask key.
+fn mask_release_inputs(vk: VIRTUAL_KEY, scan: u16, extended: bool) -> [INPUT; 3] {
+    const NOTHING: VIRTUAL_KEY = VIRTUAL_KEY(0xE8);
+    let mut flags = KEYEVENTF_KEYUP;
+    if extended {
+        flags |= KEYEVENTF_EXTENDEDKEY;
+    }
+    [
+        press(NOTHING, false),
+        press(NOTHING, true),
+        INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: vk, wScan: scan, dwFlags: flags, dwExtraInfo: OURS, ..Default::default() } } },
+    ]
+}
+
 fn press(v: VIRTUAL_KEY, up: bool) -> INPUT {
     INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: v, dwFlags: if up { KEYEVENTF_KEYUP } else { Default::default() }, dwExtraInfo: OURS, ..Default::default() } } }
 }
@@ -271,6 +286,12 @@ unsafe extern "system" fn hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
                     }
                     v
                 });
+                if v.mask && !down && !v.swallow {
+                    let ext = k.flags.contains(LLKHF_EXTENDED);
+                    let seq = mask_release_inputs(VIRTUAL_KEY(k.vkCode as u16), k.scanCode as u16, ext);
+                    SendInput(&seq, size_of::<INPUT>() as i32);
+                    return LRESULT(1);
+                }
                 if v.mask {
                     mask_key();
                 }
@@ -411,5 +432,18 @@ mod tests {
         let off = On { win: false, alt_tab: false, volume: false, clips: false, switching: false };
         let v = run(&mut Machine::default(), &off, &[(LWIN, true), (0x31, true), (0x56, true), (LWIN, false), (ALT, true), (TAB, true), (ALT, false), (VK_VOLUME_UP.0, true)]);
         assert!(v.iter().all(|v| *v == Verdict::default()));
+    }
+    #[test]
+    fn mask_release_sequence_is_atomic_and_tagged() {
+        let seq = mask_release_inputs(VK_LWIN, 0x5B, true);
+        let ki = |i: usize| unsafe { seq[i].Anonymous.ki };
+        assert_eq!(ki(0).wVk, VIRTUAL_KEY(0xE8));
+        assert!(!ki(0).dwFlags.contains(KEYEVENTF_KEYUP));
+        assert_eq!(ki(1).wVk, VIRTUAL_KEY(0xE8));
+        assert!(ki(1).dwFlags.contains(KEYEVENTF_KEYUP));
+        assert_eq!(ki(2).wVk, VK_LWIN);
+        assert_eq!(ki(2).wScan, 0x5B);
+        assert!(ki(2).dwFlags.contains(KEYEVENTF_KEYUP | KEYEVENTF_EXTENDEDKEY));
+        assert!(seq.iter().enumerate().all(|(i, _)| ki(i).dwExtraInfo == OURS));
     }
 }

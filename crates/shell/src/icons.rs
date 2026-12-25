@@ -32,7 +32,7 @@ pub fn load(key: &str) -> Option<Pixels> {
     let ext = std::path::Path::new(key).extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
     // An icon chosen by the user.
     if key.contains(":\\") && ["png", "jpg", "jpeg", "ico", "webp", "bmp"].contains(&ext.as_str()) {
-        return image::load(key, 96).ok();
+        return image::load(key, 128).ok();
     }
     apps::icon(key, SIZE.load(Relaxed)).or_else(|| apps::sender_icon(key))
 }

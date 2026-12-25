@@ -1,6 +1,21 @@
 <p align="center"><img src="docs/images/banner.webp" width="100%" alt="The bar over three wallpapers: its glass takes their colours while the pill shows music, a message and the volume"></p>
-<h1 align="center">Smooth</h1>
-<p align="center">A shell for Windows 11: a floating bar of glass islands, and one pill that grows into whatever you need.</p>
+<h1 align="center">Smooth — Liquid Glass &amp; Dynamic Island Edition</h1>
+<p align="center">A native Windows 11 shell in Rust featuring an iPhone-inspired Dynamic Island, official Apple spring physics, a GPU-animated Liquid Glass wallpaper layer, full French localization, and game-ready fullscreen handling.</p>
+
+> **Fork attribution:** Based on [fursonek/smooth](https://github.com/fursonek/smooth), licensed under **GPL-3.0-only**. All credits for the original shell architecture, DirectComposition glass renderer, and taskbar safety guard go to the upstream author.
+
+## What's new in this fork
+
+- **Dynamic Island (top center, OLED Liquid Glass)** : floating capsule under the webcam with multi-layer camera lens, FaceID optical slot, privacy indicator halo (camera/microphone), live battery badge, and high-contrast OLED palette for media (squircle cover glow + inline Play/Pause + live waveform), timers, volume, screenshots, and notifications.
+- **Official Apple Dynamic Island spring physics** (`crates/motion`) : asymmetric springs calibrated for expansion (`response ~0.38s, damping ~0.70`), crisp collapse (`damping ~0.80`), and morphing (`damping ~0.72`), plus anisotropic GPU jelly squash-and-stretch and hover breathing scale.
+- **GPU-animated Liquid Glass wallpaper** (`crates/shell/src/live_wall.rs`) : native `Windows.UI.Composition` forever-looping Ken Burns motion + drifting radial light orbs + subtle top OLED vignette rendered strictly behind desktop icons (`SHELLDLL_DefView`) on Windows 11 24H2/25H2. Costs zero CPU and automatically pauses during fullscreen apps/games or when the screen is off.
+- **Centered dock & auto-hide** : enlarged centered app container with flanking widgets when `dynamic_island = true`; with `hide = "always"`, the bottom bar closes automatically when the pointer leaves its level while the Dynamic Island remains visible on the desktop.
+- **Fullscreen gaming fixes** :
+  - Atomic `[0xE8 down, 0xE8 up, vk up]` release sequence in the low-level keyboard hook (`crates/platform/src/keys.rs`) so pressing `Win` never triggers both the Windows 11 Start Menu and Smooth.
+  - Fullscreen-only `Win` trigger: moving the cursor/camera down in games (e.g., Fortnite) never opens the taskbar.
+  - `HWND_TOPMOST` Z-order reinforcement and `AttachThreadInput` focus fallback for reliable switching above borderless games.
+- **Complete French localization** (`crates/core/src/fr.txt`) : selectable via `language = "fr"` or automatic system detection.
+- **Safety helper scripts** (`scripts/`) : detached launcher (`smooth-launch.ps1`), emergency taskbar recovery (`smooth-rescue.ps1`), and clean uninstaller (`smooth-uninstall.ps1`).
 
 ![Dark theme: quick settings, home panel and Start above the bar](docs/images/dark.jpg)
 

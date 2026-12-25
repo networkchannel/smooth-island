@@ -57,6 +57,8 @@ pub enum Tick {
     /// What is being dragged hangs straight again.
     Level,
     Reveal,
+    /// Watch the screen edge globally while the bar is tucked away (works even over borderless FSO games).
+    Edge,
     /// Is the window on the pointer still wanted there?
     Haul,
     /// Icons of what is being started hop again.
@@ -190,6 +192,8 @@ pub struct App {
     reached: Vec<isize>,
     /// The screen where the pointer called the bar back.
     pub revealed: Option<isize>,
+    /// When the cursor started resting on the hidden screen edge.
+    edge_since: Option<(isize, Instant)>,
     pub game: bool,
     visible: bool,
     listening: bool,
@@ -219,6 +223,7 @@ pub struct App {
     memory: Memory,
     /// The pins the order of the apps was made for.
     pins_were: Vec<String>,
+    live_wall: Option<crate::live_wall::LiveWall>,
     quit: bool,
 }
 
@@ -290,6 +295,7 @@ impl App {
             covered: vec![],
             reached: vec![],
             revealed: None,
+            edge_since: None,
             game: false,
             visible: true,
             listening: false,
@@ -309,6 +315,7 @@ impl App {
             apps_again: vec![],
             memory: store::load(&crate::update::memory_file()),
             pins_were: vec![],
+            live_wall: None,
             quit: false,
         };
         a.tidy();
@@ -574,9 +581,40 @@ impl App {
                 }
             }
             Tick::Reveal => {
-                if let Some(s) = self.screens.iter().find(|s| s.side != Side::Here && !self.covered.contains(&s.m.id) && self.at_edge(s)) {
+                if let Some(s) = self.screens.iter().find(|s| s.side != Side::Here && !self.game && !self.covered.contains(&s.m.id) && self.at_edge(s)) {
                     self.revealed = Some(s.m.id);
                     self.look_around();
+                }
+            }
+            Tick::Edge => {
+                if self.game || !self.screens.iter().any(|s| s.side != Side::Here && !self.covered.contains(&s.m.id)) {
+                    self.cancel(Tick::Edge);
+                    self.edge_since = None;
+                    return;
+                }
+                self.after(Tick::Edge, 90);
+                use windows::Win32::UI::Input::KeyboardAndMouse::{VK_LBUTTON, VK_RBUTTON};
+                if util::down(VK_LBUTTON) || util::down(VK_RBUTTON) {
+                    self.edge_since = None;
+                    return;
+                }
+                let hit = self.screens.iter().enumerate().find(|(_, s)| s.side != Side::Here && !self.covered.contains(&s.m.id) && self.at_edge(s)).map(|(n, s)| (n, s.m.id));
+                match hit {
+                    Some((n, id)) => {
+                        let now = Instant::now();
+                        match self.edge_since {
+                            Some((prev, since)) if prev == id && now.duration_since(since) >= Duration::from_millis(80) => {
+                                self.revealed = Some(id);
+                                self.edge_since = None;
+                                self.aside();
+                                self.screens[n].raise();
+                                self.after(Tick::Look, 300);
+                            }
+                            Some((prev, _)) if prev == id => {}
+                            _ => self.edge_since = Some((id, now)),
+                        }
+                    }
+                    None => self.edge_since = None,
                 }
             }
             Tick::Hop => self.hop(),
@@ -716,6 +754,9 @@ impl App {
             Ev::Visible(on) => {
                 self.screen_time();
                 self.visible = on;
+                if let Some(lw) = &mut self.live_wall {
+                    lw.set_paused(!on || !self.covered.is_empty());
+                }
                 self.dirty |= topic::CLOCK;
             }
             Ev::Power => self.power(),
@@ -728,6 +769,8 @@ impl App {
                     s.forget_strip();
                 }
                 self.reserve();
+                self.live_wall = None;
+                self.wallpaper();
                 self.after(Tick::Cover, 1500);
             }
             Ev::Ending => {
@@ -889,7 +932,17 @@ impl App {
             Msg::Notes(e) => self.notes(e),
             Msg::Tray(e) => self.tray(e),
             Msg::Windows(wins::Change::List) => self.after(Tick::Windows, 40),
-            Msg::Windows(wins::Change::Foreground) => self.tray_foreground(false),
+            Msg::Windows(wins::Change::Foreground) => {
+                self.tray_foreground(false);
+                self.after(Tick::Windows, 40);
+                if !self.game {
+                    for s in &self.screens {
+                        if s.side != Side::Gone && !self.tray_menu.as_ref().is_some_and(|menu| menu.input == s.input) {
+                            s.raise();
+                        }
+                    }
+                }
+            }
             Msg::Windows(wins::Change::Moved) => self.after(Tick::Look, 60),
             Msg::Windows(wins::Change::Taskbar) => {
                 if !self.run.trial {
@@ -1049,6 +1102,7 @@ impl App {
                     self.look();
                     self.restyle();
                 }
+                self.sync_live_wall();
                 self.dirty |= topic::WALL;
             }
             Msg::Wallpapers(v) => {
@@ -1067,10 +1121,12 @@ impl App {
     /// Everything about how it looks: language, colours, motion.
     pub fn look(&mut self) {
         let (cfg, sys) = (&self.st.cfg, self.st.look);
-        smooth_core::i18n::set_polish(match cfg.general.language {
-            Lang::Auto => sys.polish,
-            Lang::En => false,
-            Lang::Pl => true,
+        smooth_core::i18n::set_lang(match cfg.general.language {
+            Lang::Auto if sys.french => smooth_core::i18n::UiLang::Fr,
+            Lang::Auto if sys.polish => smooth_core::i18n::UiLang::Pl,
+            Lang::Auto | Lang::En => smooth_core::i18n::UiLang::En,
+            Lang::Fr => smooth_core::i18n::UiLang::Fr,
+            Lang::Pl => smooth_core::i18n::UiLang::Pl,
         });
         let dark = match cfg.look.theme {
             Theme::Dark => true,
@@ -1103,7 +1159,22 @@ impl App {
             let wall = self.walls.get(&s.m.id).filter(|_| use_wall);
             let _ = s.restyle(&self.st, self.motion, solid, wall);
         }
+        self.sync_live_wall();
         self.dirty = topic::ALL;
+    }
+    fn sync_live_wall(&mut self) {
+        let want = self.st.cfg.look.animated_wallpaper && !self.run.hands_off;
+        if !want {
+            self.live_wall = None;
+            return;
+        }
+        if let Some(wall) = self.st.wallpaper.as_ref() {
+            let mut lw = crate::live_wall::LiveWall::new(&self.gfx, wall, self.st.pal.accent);
+            if let Some(l) = &mut lw {
+                l.set_paused(!self.visible || !self.covered.is_empty());
+            }
+            self.live_wall = lw;
+        }
     }
     pub fn wallpaper(&self) {
         let v = if self.wallpaper_glass() { self.screens.iter().map(|s| (s.m.id, s.m.x, s.m.y, s.m.w, s.m.h)).collect() } else { vec![] };
@@ -1330,23 +1401,37 @@ impl App {
         }
         if let Some(m) = self.revealed {
             // Shown by the pointer at the edge; hidden again once the pointer is elsewhere.
-            let near = !covered.contains(&m) && self.screens.iter().any(|s| s.m.id == m && self.near(s));
-            let busy = self.shown.panel.is_some() || self.shown.menu.is_some() || !matches!(self.grab, crate::input::Grab::None);
+            let near = !self.game && !covered.contains(&m) && self.screens.iter().any(|s| s.m.id == m && self.near(s));
+            let busy = (self.shown.panel.is_some() && !self.soft) || self.shown.menu.is_some() || !matches!(self.grab, crate::input::Grab::None);
             if !near && !busy {
                 self.revealed = None;
+                if self.soft {
+                    self.close(false);
+                }
             } else {
-                self.after(Tick::Look, 400);
+                self.after(Tick::Look, 150);
             }
         }
         self.covered = covered;
+        if let Some(lw) = &mut self.live_wall {
+            lw.set_paused(!self.visible || !self.covered.is_empty());
+        }
         self.aside();
+        if !self.game && (self.revealed.is_some() || self.shown.panel.is_some() || self.shown.menu.is_some()) {
+            self.after(Tick::Look, 350);
+            for s in &self.screens {
+                if s.side != Side::Gone && !self.tray_menu.as_ref().is_some_and(|menu| menu.input == s.input) {
+                    s.raise();
+                }
+            }
+        }
     }
     /// Show as much of the bar on each screen as is wanted there.
     pub fn aside(&mut self) {
         for n in 0..self.screens.len() {
             let id = self.screens[n].m.id;
             let full = self.covered.contains(&id);
-            self.screens[n].keep_off(&self.st, full);
+            self.screens[n].keep_off(&self.st, full || self.game);
             let s = &self.screens[n];
             let away = full || self.st.cfg.bar.hide == Hide::Always || self.reached.contains(&id);
             // It does not leave from under the pointer, except for something that is full screen.
@@ -1367,7 +1452,7 @@ impl App {
                 revealed: self.revealed == Some(id),
                 used: panel == Some(false) && !shot || panel.is_none() && menu,
                 middle: panel == Some(true) || cargo || self.shown.picker.as_ref().is_some_and(|p| p.monitor == id),
-                news: pointed || shot || self.news(full),
+                news: pointed || shot || self.news(full) || (self.st.cfg.bar.dynamic_island && !full),
             });
             if s.side != side {
                 let from = self.along(&self.screens[n]);
@@ -1377,6 +1462,12 @@ impl App {
             if pointed {
                 self.after(Tick::Look, 400);
             }
+        }
+        if !self.game && self.screens.iter().any(|s| s.side != Side::Here && !self.covered.contains(&s.m.id)) {
+            self.later(Tick::Edge, 90);
+        } else {
+            self.cancel(Tick::Edge);
+            self.edge_since = None;
         }
     }
     /// Has the pill something to say that is worth coming out for? Over a video only the volume is.
@@ -1410,7 +1501,7 @@ impl App {
         self.depth(s).is_some_and(|d| (d as f32) <= (6.0 * s.scale).max(4.0))
     }
     fn near(&self, s: &Overlay) -> bool {
-        self.depth(s).is_some_and(|d| (d as f32) < 80.0 * s.scale)
+        self.depth(s).is_some_and(|d| (d as f32) < 68.0 * s.scale)
     }
 
     fn power(&mut self) {
@@ -1489,6 +1580,10 @@ impl App {
         }
         self.dirty |= topic::VIEW;
         if what != What::Switcher && !self.run.hands_off {
+            self.aside();
+            if let Some(s) = self.screen(monitor) {
+                s.raise();
+            }
             if let Some(h) = self.screen(monitor).map(|s| s.input) {
                 let front = wins::foreground();
                 if front != h {

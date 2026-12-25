@@ -188,8 +188,19 @@ pub fn activate(h: isize) {
 pub fn front(h: isize) {
     crate::util::earn_foreground();
     unsafe {
-        // Bring its open dialog, if there is one.
-        let _ = SetForegroundWindow(GetLastActivePopup(hwnd(h)));
+        let target = GetLastActivePopup(hwnd(h));
+        let _ = SetForegroundWindow(target);
+        if GetForegroundWindow() != target {
+            let fg = GetForegroundWindow();
+            let fg_tid = if fg.is_invalid() { 0 } else { GetWindowThreadProcessId(fg, None) };
+            let cur_tid = GetCurrentThreadId();
+            let attached = fg_tid != 0 && fg_tid != cur_tid && AttachThreadInput(cur_tid, fg_tid, true).as_bool();
+            let _ = BringWindowToTop(target);
+            let _ = SetForegroundWindow(target);
+            if attached {
+                let _ = AttachThreadInput(cur_tid, fg_tid, false);
+            }
+        }
     }
 }
 

@@ -226,6 +226,18 @@ impl Motion {
     pub fn feedback(&self) -> Option<Spring> {
         self.spring(32.0, 1.0)
     }
+    /// Official Apple Dynamic Island expansion spring (response ~0.38s, dampingFraction ~0.70).
+    pub fn island_expand(&self) -> Option<Spring> {
+        self.spring(16.5, 0.70)
+    }
+    /// Asymmetric collapse spring: slightly stiffer and firmer so closing feels crisp.
+    pub fn island_collapse(&self) -> Option<Spring> {
+        self.spring(20.5, 0.80)
+    }
+    /// Fluid morphing spring between Dynamic Island states (Idle / Media / Timer / Volume / Toast).
+    pub fn island_morph(&self) -> Option<Spring> {
+        self.spring(18.0, 0.72)
+    }
 }
 
 #[cfg(test)]
@@ -287,5 +299,14 @@ mod tests {
         assert_eq!(m.panel().unwrap().overshoot(), 0.0);
         assert_eq!(m.emerge(1.0).unwrap().overshoot(), 0.0);
         assert!(m.hop().is_zero());
+    }
+
+    #[test]
+    fn dynamic_island_springs_match_jelly_physics() {
+        let springy = Motion::default();
+        let ov = springy.island_expand().unwrap().overshoot();
+        assert!(ov > 0.03 && ov < 0.08, "unexpected overshoot {ov}");
+        let calm = Motion { style: Style::Calm, ..Default::default() };
+        assert_eq!(calm.island_expand().unwrap().overshoot(), 0.0);
     }
 }

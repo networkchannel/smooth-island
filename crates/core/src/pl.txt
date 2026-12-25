@@ -482,3 +482,7 @@ You decide that in the settings, under Privacy = Włączysz to w ustawieniach, w
 Needs “Remember what I copy”, under Privacy = Wymaga „Zapamiętuj, co kopiuję” w Prywatności
 Screenshots = Zrzuty ekranu
 They wait in the pill for a moment, to be dragged where you need them = Czekają chwilę w pigułce, by przeciągnąć je, gdzie trzeba
+Dynamic Island = Dynamic Island
+Floating capsule at the top center under the camera = Pływająca kapsuła na górze na środku pod kamerą
+Animated wallpaper = Animowana tapeta
+Subtle GPU motion and Liquid Glass orbs behind desktop icons = Subtelny ruch GPU i sfery Liquid Glass za ikonami pulpitu

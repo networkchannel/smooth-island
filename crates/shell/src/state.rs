@@ -518,11 +518,18 @@ impl State {
     }
     /// The picture for an app or file, or nothing yet; a missing one is asked for.
     pub fn icon(&self, key: &str) -> Option<Rc<Bitmap>> {
+        let resolved = self
+            .cfg
+            .bar
+            .icons
+            .get(key)
+            .or_else(|| self.apps.iter().find(|a| !a.target.is_empty() && a.target.eq_ignore_ascii_case(key)).and_then(|a| self.cfg.bar.icons.get(&a.id)))
+            .map_or(key, |s| s.as_str());
         let icons = self.icons.borrow();
-        match icons.get(key) {
+        match icons.get(resolved) {
             Some(i) => i.clone(),
             None => {
-                self.wanted.borrow_mut().insert(key.to_string());
+                self.wanted.borrow_mut().insert(resolved.to_string());
                 None
             }
         }
@@ -618,7 +625,7 @@ mod tests {
     use super::*;
     #[test]
     fn a_holiday_lasts_all_day() {
-        let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, polish: false });
+        let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, french: false, polish: false });
         let d = Date::new(2026, 12, 24);
         st.events = vec![Event { title: "Holiday".into(), place: String::new(), start: d.at(0), end: d.add(2).at(0), all_day: true }];
         for day in [d, d.add(1)] {
