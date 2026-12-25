@@ -23,7 +23,7 @@ pub fn slot_w(st: &State) -> f32 {
     if st.cfg.bar.dynamic_island { 48.0 } else { SLOT }
 }
 fn icon_sz(st: &State) -> f32 {
-    if st.cfg.bar.dynamic_island { 31.0 } else { ICON }
+    if st.cfg.bar.dynamic_island { 30.0 } else { ICON }
 }
 /// The sprite of the mark, among those of the apps.
 const START: &str = "start:";
@@ -465,7 +465,7 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
             s.tip = Some(name.clone());
             s.drag = Some(t.id.clone());
             s.pic = s.drag.clone();
-            let icon = rect(r.cx() - icon_size / 2.0, r.cy() - icon_size / 2.0 - 1.0, icon_size, icon_size);
+            let icon = rect(r.cx() - icon_size / 2.0, r.cy() - icon_size / 2.0 - 2.0, icon_size, icon_size);
             let key = st.cfg.bar.icons.get(&t.id).unwrap_or(&t.id);
             let draw = match ui.st.icon(key) {
                 Some(b) => Drawn::Icon(b, 1.0),

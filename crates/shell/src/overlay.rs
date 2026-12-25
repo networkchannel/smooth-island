@@ -6,7 +6,7 @@ use crate::surface::{px, Cx, Place, Surface};
 use crate::ui::{Ctx, Spot};
 use crate::views;
 use crate::win;
-use smooth_compose::parts::{Frame, Lens};
+use smooth_compose::parts::Frame;
 use smooth_compose::play::{Away, Carrier, Held, Touch};
 use smooth_compose::{Backdrop, Bitmap, Gfx, GlassStyle, Layer, Thumbs};
 use smooth_core::config::{Edge, Island};
@@ -136,7 +136,6 @@ pub struct Overlay {
     touch: Touch,
     style: GlassStyle,
     wall: Option<Layer>,
-    lens: Lens,
     thumbs: Thumbs,
     thumbs_at: Option<Instant>,
     strip: Option<Strip>,
@@ -202,7 +201,6 @@ impl Overlay {
             touch,
             style: GlassStyle::new(gfx, Backdrop::Solid, scale, Self::shadow(st))?,
             wall: None,
-            lens: Lens::new(gfx)?,
             thumbs: Thumbs::new(show),
             thumbs_at: None,
             strip: None,
@@ -264,7 +262,7 @@ impl Overlay {
             None => Backdrop::Live,
         };
         self.style = GlassStyle::new(&self.gfx, backdrop, self.scale, Self::shadow(st))?;
-        let cx = Cx { gfx: &self.gfx, st, motion, ctx: self.ctx, scale: self.scale, lens: &self.lens };
+        let cx = Cx { gfx: &self.gfx, st, motion, ctx: self.ctx, scale: self.scale };
         let style_ref = &self.style;
         let di = st.cfg.bar.dynamic_island;
         for (i, s) in &mut self.bar {
@@ -323,7 +321,7 @@ impl Overlay {
         }
         let bottom = st.cfg.bar.edge == Edge::Bottom;
         let edge = if bottom { (0.5, 1.0) } else { (0.5, 0.0) };
-        let cx = Cx { gfx: &self.gfx, st, motion, ctx: self.ctx, scale: self.scale, lens: &self.lens };
+        let cx = Cx { gfx: &self.gfx, st, motion, ctx: self.ctx, scale: self.scale };
         let size = (self.m.w as f32, self.m.h as f32);
         let first = self.bar.is_empty();
         let unseen = std::mem::take(&mut self.unseen);
@@ -412,7 +410,7 @@ impl Overlay {
         if first {
             self.carry(st, motion, None, |i| self.side.shows(i).then_some(true));
         }
-        let cx = Cx { gfx: &self.gfx, st, motion, ctx: self.ctx, scale: self.scale, lens: &self.lens };
+        let cx = Cx { gfx: &self.gfx, st, motion, ctx: self.ctx, scale: self.scale };
 
         // What floats: at most one popover, one sheet, one menu, one tooltip.
         let floating = |p: &Option<Panel>, sheet: bool| p.clone().filter(|p| grows_from(&p.what).is_none() && in_the_middle(&p.what) == sheet);
@@ -422,8 +420,8 @@ impl Overlay {
             match &p.what {
                 w if in_the_middle(w) => layout::middle(cx.ctx, s),
                 What::Menu(_) => layout::at(st, cx.ctx, p.from.x, p.from.y, s),
-                // Magnified apps reach above the bar.
-                What::Tip(_) => layout::above(st, cx.ctx, p.from, s, if apps.is_some_and(|a| a.contains(p.from.cx(), p.from.cy())) { 19.0 } else { 9.0 }),
+                // A lightly lifted hovered app still clears the bar by a couple pixels.
+                What::Tip(_) => layout::above(st, cx.ctx, p.from, s, if apps.is_some_and(|a| a.contains(p.from.cx(), p.from.cy())) { 11.0 } else { 9.0 }),
                 _ => layout::above(st, cx.ctx, p.from, s, 10.0),
             }
         };
@@ -480,7 +478,7 @@ impl Overlay {
         if cargo.is_none() && self.cargo.is_none() && self.target.is_none() {
             return Ok(());
         }
-        let cx = Cx { gfx: &self.gfx, st, motion, ctx: self.ctx, scale: self.scale, lens: &self.lens };
+        let cx = Cx { gfx: &self.gfx, st, motion, ctx: self.ctx, scale: self.scale };
         let size = (self.m.w as f32, self.m.h as f32);
         let card = cargo.and_then(|c| Some((What::Carried(c.win), self.card(c)?)));
         match (self.cargo.as_mut(), &card) {
@@ -622,7 +620,7 @@ impl Overlay {
     }
     /// Do something to a surface that may paint.
     pub fn with<R>(&mut self, st: &State, motion: Motion, s: Slot, f: impl FnOnce(&Cx, &mut Surface) -> R) -> Option<R> {
-        let cx = Cx { gfx: &self.gfx, st, motion, ctx: self.ctx, scale: self.scale, lens: &self.lens };
+        let cx = Cx { gfx: &self.gfx, st, motion, ctx: self.ctx, scale: self.scale };
         let surface = match s {
             Slot::Menu => self.menu.as_mut(),
             Slot::Sheet => self.sheet.as_mut(),
@@ -652,22 +650,6 @@ impl Overlay {
         self.bar.iter().find(|b| b.0 == i).map(|b| b.1.rect)
     }
 
-    /// The pointer is over the apps, at `x` in units of the interface, or no longer there.
-    pub fn magnify(&self, x: Option<f32>, motion: Motion) {
-        let _ = match x {
-            Some(x) => {
-                let left = self.island(Island::Apps).map_or(0.0, |r| r.x);
-                self.lens.follow((x - left) * self.scale)
-            }
-            None => Ok(()),
-        }
-        .and_then(|_| self.lens.strength(x.is_some() as u8 as f32, motion.popover()));
-    }
-    pub fn lens_to(&self, x: f32) {
-        let left = self.island(Island::Apps).map_or(0.0, |r| r.x);
-        let _ = self.lens.follow((x - left) * self.scale);
-    }
-
     pub fn levels(&self, v: &[f32; 5], time: Duration) {
         for (_, s) in &self.bar {
             s.page.levels(v, time);
@@ -680,16 +662,15 @@ impl Overlay {
     /// Send islands over the edge (`false`) or bring them back (`true`), in a wave that starts at
     /// `from`, a place along the bar, or ends there. Returns how long the last one is on its way.
     fn carry(&self, st: &State, motion: Motion, from: Option<f32>, which: impl Fn(Island) -> Option<bool>) -> Duration {
-        let cx = Cx { gfx: &self.gfx, st, motion, ctx: self.ctx, scale: self.scale, lens: &self.lens };
+        let cx = Cx { gfx: &self.gfx, st, motion, ctx: self.ctx, scale: self.scale };
         let x = from.unwrap_or(self.ctx.w / 2.0);
-        let dy = if st.cfg.bar.edge == Edge::Bottom { 76.0 } else { -76.0 } * self.scale;
         // The pill alone comes out from below itself.
         let far = |r: Rect| if self.alone { 0.0 } else { (r.x - x).max(x - r.right()).max(0.0) };
         let list: Vec<_> = self.bar.iter().filter_map(|(i, s)| Some((*i, s, &self.carriers.iter().find(|c| c.0 == *i)?.1, which(*i)?))).collect();
         let (first, last) = list.iter().map(|l| far(l.1.rect)).fold((f32::MAX, 0.0f32), |a, f| (a.0.min(f), a.1.max(f)));
         let mut longest = Duration::ZERO;
         let fade_out = motion.bar_fade_out();
-        let _ = dy;
+        let _ = cx;
         for (i, s, c, on) in list {
             let di_pill = st.cfg.bar.dynamic_island && i == Island::Pill;
             let f = far(s.rect);
@@ -700,21 +681,16 @@ impl Overlay {
                     c.leave(Away { x: 0.0, y: -42.0 * self.scale, scale: 0.48 }, motion.island_collapse(), Duration::ZERO, fade_out)
                 }
             } else {
-                let i_dy = if is_top(st, i) { -64.0 } else { 64.0 } * self.scale;
-                let i_dy_out = if is_top(st, i) { -72.0 } else { 72.0 } * self.scale;
+                let i_dy = if is_top(st, i) { -28.0 } else { 28.0 } * self.scale;
+                let i_dy_out = if is_top(st, i) { -32.0 } else { 32.0 } * self.scale;
                 if on {
-                    let pull = if self.alone { 0.0 } else { ((x - s.rect.cx()) * 0.14).clamp(-55.0, 55.0) * self.scale };
                     let after = motion.bar_wave(f - first);
-                    if i == Island::Apps {
-                        let _ = s.page.emerge(&cx, x - s.rect.x, after);
-                    }
                     let near = (1.0 - f / 600.0).max(0.0);
-                    c.enter(Away { x: pull, y: i_dy, scale: 0.86 }, motion.bar_open(near), after, motion.bar_fade_in())
+                    c.enter(Away { x: 0.0, y: i_dy, scale: 0.95 }, motion.bar_open(near), after, motion.bar_fade_in())
                 } else {
-                    let pull = if self.alone { 0.0 } else { ((x - s.rect.cx()) * 0.08).clamp(-35.0, 35.0) * self.scale };
                     let after = motion.bar_wave((last - f) * 0.45);
                     longest = longest.max(after);
-                    c.leave(Away { x: pull, y: i_dy_out, scale: 0.88 }, motion.bar_close(), after, fade_out)
+                    c.leave(Away { x: 0.0, y: i_dy_out, scale: 0.96 }, motion.bar_close(), after, fade_out)
                 }
             };
         }
@@ -773,16 +749,19 @@ impl Overlay {
     /// An island rises to meet the pointer.
     pub fn lift(&self, st: &State, i: Island, up: bool, motion: Motion) {
         let Some(s) = self.surface(Slot::Bar(i)).filter(|s| i != Island::Apps && matches!(s.what, What::Island(_))) else { return };
-        let tucked = st.cfg.bar.dynamic_island && i == Island::Pill && st.island_visual() == IslandMode::Tucked;
+        let di_pill = st.cfg.bar.dynamic_island && i == Island::Pill;
+        let tucked = di_pill && st.island_visual() == IslandMode::Tucked;
         let dy = if tucked {
             1.0
-        } else if is_top(st, i) {
+        } else if di_pill {
             2.5
+        } else if is_top(st, i) {
+            1.5
         } else {
-            -3.0
+            -1.5
         } * self.scale;
-        let _ = s.glass.lift(if up && !motion.reduced { dy.round() } else { 0.0 }, motion.follow());
-        if st.cfg.bar.dynamic_island && i == Island::Pill {
+        let _ = s.glass.lift(if up && !motion.reduced { dy.round() } else { 0.0 }, if di_pill { motion.follow() } else { motion.feedback() });
+        if di_pill {
             let factor = if tucked { 1.06 } else { 1.032 };
             let _ = s.glass.hover_scale(
                 if up && !motion.reduced { factor } else { 1.0 },

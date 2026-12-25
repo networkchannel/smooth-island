@@ -207,7 +207,7 @@ impl Motion {
         if self.style == Style::Calm {
             Duration::ZERO
         } else {
-            self.time(520.0)
+            self.time(360.0)
         }
     }
     /// Light spreading from a click.
@@ -244,20 +244,20 @@ impl Motion {
     }
     /// Taskbar island entrance spring.
     pub fn bar_open(&self, near: f32) -> Option<Spring> {
-        self.spring(17.5 + 2.5 * near, 0.78 - 0.08 * near)
+        self.spring(22.0 + 2.0 * near, 0.88 - 0.04 * near)
     }
     /// Taskbar island exit spring: smooth deceleration without bounce.
     pub fn bar_close(&self) -> Option<Spring> {
-        self.spring(19.0, 0.96)
+        self.spring(24.0, 0.98)
     }
     pub fn bar_fade_in(&self) -> Duration {
-        self.time(180.0)
+        self.time(130.0)
     }
     pub fn bar_fade_out(&self) -> Duration {
-        self.time(210.0)
+        self.time(150.0)
     }
     pub fn bar_wave(&self, far: f32) -> Duration {
-        self.time((far / 10.5).clamp(0.0, 85.0))
+        self.time((far / 22.0).clamp(0.0, 35.0))
     }
 }
 
