@@ -139,6 +139,7 @@ pub struct General {
     pub name: String,
     pub size: Size,
     pub replace_taskbar: bool,
+    pub persistence: bool,
     pub win_key: bool,
     pub alt_tab: bool,
     pub media_keys: bool,
@@ -300,6 +301,7 @@ impl Default for General {
             name: String::new(),
             size: Size::Normal,
             replace_taskbar: true,
+            persistence: true,
             win_key: true,
             alt_tab: true,
             media_keys: true,
@@ -534,5 +536,11 @@ mod tests {
         let c = Config::parse("[look]\ntint = 9.0\naccent = \"red\"\n[alerts]\nseconds = 0\n");
         assert_eq!((c.look.tint, c.look.accent.as_str(), c.alerts.seconds), (0.95, "", 2));
         assert_eq!(Config::parse("[look]\naccent = \"windows\"\n").look.accent, "windows");
+    }
+    #[test]
+    fn persistence_defaults_on_and_can_be_disabled() {
+        assert!(Config::default().general.persistence);
+        assert!(Config::parse("").general.persistence);
+        assert!(!Config::parse("[general]\npersistence = false\n").general.persistence);
     }
 }

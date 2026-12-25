@@ -267,22 +267,14 @@ pub fn antigravity(json: &str, seen: i64) -> Option<Plan> {
         _ => String::new(),
     };
     let mut windows = vec![];
-    let groups = v
-        .pointer("/command/data/groups")
-        .or_else(|| v.pointer("/data/groups"))
-        .or_else(|| v.get("groups"))
-        .and_then(Value::as_array);
+    let groups = v.pointer("/command/data/groups").or_else(|| v.pointer("/data/groups")).or_else(|| v.get("groups")).and_then(Value::as_array);
     if let Some(groups) = groups {
         for g in groups {
             let gid = g.get("id").and_then(Value::as_str).unwrap_or_default();
             let gname = g.get("description").or_else(|| g.get("name")).and_then(Value::as_str).unwrap_or(gid);
             let low = format!("{gid} {gname}").to_ascii_lowercase();
             let primary = low.contains("gemini");
-            let pool = if low.contains("claude") || low.contains("gpt") || low.contains("3p") {
-                "Claude/GPT".to_string()
-            } else {
-                gname.to_string()
-            };
+            let pool = if low.contains("claude") || low.contains("gpt") || low.contains("3p") { "Claude/GPT".to_string() } else { gname.to_string() };
             let Some(buckets) = g.get("buckets").and_then(Value::as_array) else { continue };
             for b in buckets {
                 if b.get("disabled").and_then(Value::as_bool) == Some(true) {
@@ -300,7 +292,11 @@ pub fn antigravity(json: &str, seen: i64) -> Option<Plan> {
                     String::new()
                 } else {
                     let sp = short_span(len);
-                    if sp.is_empty() { pool.clone() } else { format!("{pool} · {sp}") }
+                    if sp.is_empty() {
+                        pool.clone()
+                    } else {
+                        format!("{pool} · {sp}")
+                    }
                 };
                 windows.push(Window { label, used, resets_at: reset_of(b), length: len });
             }
@@ -317,13 +313,13 @@ pub fn antigravity(json: &str, seen: i64) -> Option<Plan> {
             let label = if primary {
                 String::new()
             } else {
-                let pool = if low.starts_with("3p") || low.contains("claude") || low.contains("gpt") {
-                    "Claude/GPT"
-                } else {
-                    k.as_str()
-                };
+                let pool = if low.starts_with("3p") || low.contains("claude") || low.contains("gpt") { "Claude/GPT" } else { k.as_str() };
                 let sp = short_span(len);
-                if sp.is_empty() { pool.to_string() } else { format!("{pool} · {sp}") }
+                if sp.is_empty() {
+                    pool.to_string()
+                } else {
+                    format!("{pool} · {sp}")
+                }
             };
             windows.push(Window { label, used, resets_at: reset_of(w), length: len });
         }

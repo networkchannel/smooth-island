@@ -473,9 +473,7 @@ impl App {
                         Act::App(id) if slot == Slot::Bar(Island::Apps) && self.st.cfg.bar.middle_click_closes => self.act(Act::CloseApp(id), at),
                         Act::App(id) => self.act(Act::NewWindow(id), at),
                         Act::Window(w) => self.act(Act::CloseWindow(w), at),
-                        _ if slot == Slot::Bar(Island::Pill) && self.st.cfg.bar.dynamic_island && self.st.track.is_some() => {
-                            self.act(Act::Media(smooth_platform::media::Cmd::Toggle), at)
-                        }
+                        _ if slot == Slot::Bar(Island::Pill) && self.st.cfg.bar.dynamic_island && self.st.track.is_some() => self.act(Act::Media(smooth_platform::media::Cmd::Toggle), at),
                         _ => {}
                     },
                 }

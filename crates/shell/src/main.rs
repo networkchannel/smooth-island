@@ -77,6 +77,7 @@ fn main() {
         "--handover" => update::hand_over(arg(1).parse().unwrap_or(0), arg(2), &args[3.min(args.len())..]),
         "--restore" => taskbar::restore(),
         "--quit" => {
+            guard::mark_user_quit();
             // Come back only when it is gone, so that whatever follows can start a new one.
             if let Some(pid) = win::call(win::Call::Quit) {
                 guard::ended(pid, Duration::from_secs(10));
@@ -111,6 +112,7 @@ fn run(trial: bool) {
     if !trial {
         // A copy that did not end properly may have left the taskbar hidden.
         taskbar::give_back(PATIENCE);
+        guard::clear_user_quit();
         guard::start();
     }
     let before = std::panic::take_hook();

@@ -55,6 +55,7 @@ pub enum Quick {
     Bluetooth,
     Sound,
     Power,
+    Smooth,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -214,6 +215,8 @@ pub enum Act {
     Town(Town),
     Set(Change),
     Autostart(bool),
+    Persistence(bool),
+    RestartSmooth,
     ClaudeSetup,
     /// Ask for a new version now.
     LookForUpdate,
@@ -606,11 +609,7 @@ impl State {
     }
     /// Effective visual mode of the Dynamic Island (respecting peek and urgent alerts).
     pub fn island_visual(&self) -> IslandMode {
-        if !self.cfg.bar.dynamic_island
-            || !self.cfg.bar.adaptive_island
-            || self.island_peek
-            || matches!(self.pill(), Pill::Volume | Pill::Toast | Pill::Code | Pill::Shot)
-        {
+        if !self.cfg.bar.dynamic_island || !self.cfg.bar.adaptive_island || self.island_peek || matches!(self.pill(), Pill::Volume | Pill::Toast | Pill::Code | Pill::Shot) {
             IslandMode::Full
         } else {
             self.island_mode

@@ -41,12 +41,7 @@ fn ensure_class() -> Result<()> {
                 return;
             }
         };
-        let wc = WNDCLASSW {
-            lpfnWndProc: Some(wnd_proc),
-            hInstance: hi.into(),
-            lpszClassName: w!("SmoothWallpaper"),
-            ..Default::default()
-        };
+        let wc = WNDCLASSW { lpfnWndProc: Some(wnd_proc), hInstance: hi.into(), lpszClassName: w!("SmoothWallpaper"), ..Default::default() };
         if RegisterClassW(&wc) == 0 {
             let e = Error::from_thread();
             if e.code().0 as u32 != 0x80070582 {
@@ -143,22 +138,13 @@ impl LiveWall {
     fn try_new(gfx: &Rc<Gfx>, wall: &Bitmap, accent: Color) -> Result<Self> {
         ensure_class()?;
         let (parent, defview) = desktop_anchor().ok_or_else(|| Error::from_hresult(E_FAIL))?;
-        let (vx, vy, vw, vh) = unsafe {
-            (
-                GetSystemMetrics(SM_XVIRTUALSCREEN),
-                GetSystemMetrics(SM_YVIRTUALSCREEN),
-                GetSystemMetrics(SM_CXVIRTUALSCREEN),
-                GetSystemMetrics(SM_CYVIRTUALSCREEN),
-            )
-        };
+        let (vx, vy, vw, vh) = unsafe { (GetSystemMetrics(SM_XVIRTUALSCREEN), GetSystemMetrics(SM_YVIRTUALSCREEN), GetSystemMetrics(SM_CXVIRTUALSCREEN), GetSystemMetrics(SM_CYVIRTUALSCREEN)) };
         if vw <= 0 || vh <= 0 {
             return Err(Error::from_hresult(E_FAIL));
         }
         let hi = unsafe { GetModuleHandleW(None)? };
         let ex = WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT;
-        let hwnd = unsafe {
-            CreateWindowExW(ex, w!("SmoothWallpaper"), w!("SmoothWallpaper"), WS_POPUP, vx, vy, vw, vh, None, None, Some(hi.into()), None)?
-        };
+        let hwnd = unsafe { CreateWindowExW(ex, w!("SmoothWallpaper"), w!("SmoothWallpaper"), WS_POPUP, vx, vy, vw, vh, None, None, Some(hi.into()), None)? };
         let setup = (|| -> Result<(ContainerVisual, DesktopWindowTarget, Vec<Layer>)> {
             let c = &gfx.compositor;
             // Create composition target BEFORE reparenting so DWM binds the visual tree cleanly.
@@ -169,11 +155,7 @@ impl LiveWall {
 
             let mut layers = Vec::with_capacity(5);
             // 1. Base wallpaper at full desktop resolution with subtle Ken Burns breathing
-            let full = smooth_platform::wallpaper::pixels(
-                &smooth_platform::wallpaper::current(vx + vw / 2, vy + vh / 2),
-                vw.min(3840) as u32,
-                vh.min(2160) as u32,
-            );
+            let full = smooth_platform::wallpaper::pixels(&smooth_platform::wallpaper::current(vx + vw / 2, vy + vh / 2), vw.min(3840) as u32, vh.min(2160) as u32);
             let full_bmp = Bitmap::new(full.w, full.h, full.bgra);
             let wall_ref = if full_bmp.w >= wall.w { &full_bmp } else { wall };
             let base_layer = gfx.layer()?;
@@ -237,15 +219,7 @@ impl LiveWall {
             Ok((root, target, layers))
         })();
         match setup {
-            Ok((root, target, layers)) => Ok(Self {
-                hwnd: hwnd.0 as isize,
-                parent: parent.0 as isize,
-                defview: defview.0 as isize,
-                root,
-                _target: target,
-                _layers: layers,
-                paused: false,
-            }),
+            Ok((root, target, layers)) => Ok(Self { hwnd: hwnd.0 as isize, parent: parent.0 as isize, defview: defview.0 as isize, root, _target: target, _layers: layers, paused: false }),
             Err(e) => {
                 unsafe {
                     let _ = DestroyWindow(hwnd);
@@ -298,15 +272,7 @@ impl LiveWall {
         let _ = self.root.SetIsVisible(!paused);
         if paused {
             unsafe {
-                let _ = SetWindowPos(
-                    HWND(self.hwnd as _),
-                    None,
-                    0,
-                    0,
-                    0,
-                    0,
-                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOZORDER | SWP_HIDEWINDOW,
-                );
+                let _ = SetWindowPos(HWND(self.hwnd as _), None, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOZORDER | SWP_HIDEWINDOW);
             }
         } else {
             self.ensure_behind(true);

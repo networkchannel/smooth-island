@@ -369,11 +369,33 @@ impl App {
             }
             Act::Set(f) => self.set(|c| f(c)),
             Act::Autostart(on) => {
+                if !on && self.st.cfg.general.persistence {
+                    self.set(|c| c.general.persistence = false);
+                    crate::install::sync_persistence(false);
+                }
                 if let Err(e) = crate::install::set_autostart(on) {
                     self.say(tr("That did not work"), &e.message());
                 }
                 self.st.autostart = crate::install::autostart();
                 self.dirty |= topic::VIEW;
+            }
+            Act::Persistence(on) => {
+                self.set(|c| {
+                    c.general.persistence = on;
+                    if on {
+                        c.general.replace_taskbar = true;
+                    }
+                });
+                self.st.autostart = crate::install::autostart();
+                self.save();
+                self.dirty |= topic::VIEW;
+            }
+            Act::RestartSmooth => {
+                crate::guard::mark_user_quit();
+                if let Ok(exe) = std::env::current_exe() {
+                    let _ = std::process::Command::new(exe).spawn();
+                }
+                self.quit();
             }
             Act::ClaudeSetup => {
                 match crate::install::claude_setup() {

@@ -10,6 +10,48 @@ use windows::Win32::System::Threading::*;
 
 /// What a program that has panicked ends with.
 pub const PANIC: u32 = 101;
+const MAX_RESTARTS: usize = 3;
+const RESTART_WINDOW_SECS: i64 = 60;
+
+fn quit_flag_path() -> std::path::PathBuf {
+    util::data_dir().join("user_quit.flag")
+}
+fn restart_log_path() -> std::path::PathBuf {
+    util::data_dir().join("guard_restarts.txt")
+}
+
+/// Record that the user (or OS shutdown) intentionally stopped Smooth.
+pub fn mark_user_quit() {
+    let _ = std::fs::create_dir_all(util::data_dir());
+    let _ = std::fs::write(quit_flag_path(), b"1");
+}
+/// Clear the intentional-quit marker when Smooth starts normally.
+pub fn clear_user_quit() {
+    let _ = std::fs::remove_file(quit_flag_path());
+}
+fn user_quit_marked() -> bool {
+    quit_flag_path().exists()
+}
+pub fn persistence_enabled() -> bool {
+    smooth_core::config::Config::load(&util::data_dir().join("config.toml")).general.persistence
+}
+fn allow_restart_in(path: &std::path::Path, now: i64) -> bool {
+    let mut times: Vec<i64> =
+        std::fs::read_to_string(path).unwrap_or_default().lines().filter_map(|l| l.trim().parse::<i64>().ok()).filter(|t| now.saturating_sub(*t) < RESTART_WINDOW_SECS && *t <= now + 5).collect();
+    if times.len() >= MAX_RESTARTS {
+        return false;
+    }
+    times.push(now);
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let body = times.iter().map(i64::to_string).collect::<Vec<_>>().join("\n");
+    let _ = std::fs::write(path, body);
+    true
+}
+pub fn record_restart_allowed() -> bool {
+    allow_restart_in(&restart_log_path(), util::now())
+}
 
 fn spawn(how: &str, pid: u32) {
     if let Ok(exe) = std::env::current_exe() {
@@ -41,6 +83,16 @@ pub fn watch(pid: u32) {
         let _ = CloseHandle(p);
         (code, util::now() - started)
     };
+    let persistent = persistence_enabled() && !user_quit_marked();
+    if persistent && !running() && record_restart_allowed() {
+        std::thread::sleep(Duration::from_millis(800));
+        if !running() && !user_quit_marked() {
+            if let Ok(exe) = std::env::current_exe() {
+                let _ = Command::new(exe).creation_flags(CREATE_NEW_PROCESS_GROUP.0 | DETACHED_PROCESS.0).spawn();
+            }
+        }
+        return;
+    }
     // The next copy may be there already. It looks after the taskbar itself.
     if !running() {
         taskbar::restore();
@@ -98,5 +150,23 @@ pub fn ended(pid: u32, time: Duration) -> bool {
         let gone = WaitForSingleObject(p, time.as_millis() as u32) == WAIT_OBJECT_0;
         let _ = CloseHandle(p);
         gone
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn restart_guard_limits_bursts() {
+        let dir = std::env::temp_dir().join(format!("smooth-guard-test-{}", std::process::id()));
+        let path = dir.join("restarts.txt");
+        let _ = std::fs::remove_file(&path);
+        assert!(allow_restart_in(&path, 100));
+        assert!(allow_restart_in(&path, 110));
+        assert!(allow_restart_in(&path, 120));
+        assert!(!allow_restart_in(&path, 130));
+        // After the 60s window expires, restarts are allowed again.
+        assert!(allow_restart_in(&path, 170));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

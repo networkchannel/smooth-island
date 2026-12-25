@@ -15,13 +15,25 @@ pub const H: f32 = 40.0;
 pub const PILL_H: f32 = 46.0;
 pub const SLOT: f32 = 42.0;
 pub fn bar_h(st: &State) -> f32 {
-    if st.cfg.bar.dynamic_island { 48.0 } else { H }
+    if st.cfg.bar.dynamic_island {
+        48.0
+    } else {
+        H
+    }
 }
 pub fn slot_w(st: &State) -> f32 {
-    if st.cfg.bar.dynamic_island { 48.0 } else { SLOT }
+    if st.cfg.bar.dynamic_island {
+        48.0
+    } else {
+        SLOT
+    }
 }
 fn icon_sz(st: &State) -> f32 {
-    if st.cfg.bar.dynamic_island { (st.cfg.bar.icon_size + 4.0).clamp(20.0, 34.0) } else { st.cfg.bar.icon_size }
+    if st.cfg.bar.dynamic_island {
+        (st.cfg.bar.icon_size + 4.0).clamp(20.0, 34.0)
+    } else {
+        st.cfg.bar.icon_size
+    }
 }
 /// The sprite of the mark, among those of the apps.
 const START: &str = "start:";
@@ -393,25 +405,23 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                 ui.p.chart(rect(r.x, 11.0, r.w, r.h - 22.0), &h[h.len() - 30..], 1.8, load_color(&c, v), true);
             });
         }
-        Island::Disk => {
-            match st.cfg.bar.disk {
-                DiskShows::Free => {
-                    let (free, total) = disk_totals(st);
-                    let v = if total > 0 { 1.0 - free as f32 / total as f32 } else { 0.0 };
-                    gauge_colored(f, v, g::DISK, di, disk_color(&c, free, total));
-                    f.gap(8.0);
-                    f.text(&bytes(free), if di { 14.5 } else { 13.0 }, 600, c.text);
-                    f.gap(5.0);
-                    f.text(tr("free"), if di { 13.5 } else { 12.5 }, 400, c.dim);
-                }
-                DiskShows::Activity => {
-                    let d = st.stats.disks.first().cloned().unwrap_or_default();
-                    gauge(f, d.busy, g::DISK, di);
-                    f.gap(8.0);
-                    f.sized(&percent(d.busy), "88%", if di { 14.5 } else { 13.0 }, 600, c.text);
-                }
+        Island::Disk => match st.cfg.bar.disk {
+            DiskShows::Free => {
+                let (free, total) = disk_totals(st);
+                let v = if total > 0 { 1.0 - free as f32 / total as f32 } else { 0.0 };
+                gauge_colored(f, v, g::DISK, di, disk_color(&c, free, total));
+                f.gap(8.0);
+                f.text(&bytes(free), if di { 14.5 } else { 13.0 }, 600, c.text);
+                f.gap(5.0);
+                f.text(tr("free"), if di { 13.5 } else { 12.5 }, 400, c.dim);
             }
-        }
+            DiskShows::Activity => {
+                let d = st.stats.disks.first().cloned().unwrap_or_default();
+                gauge(f, d.busy, g::DISK, di);
+                f.gap(8.0);
+                f.sized(&percent(d.busy), "88%", if di { 14.5 } else { 13.0 }, 600, c.text);
+            }
+        },
         Island::Network => {
             for (glyph, v) in [('↓', st.stats.down), ('↑', st.stats.up)] {
                 f.text(&glyph.to_string(), 13.0, 600, c.accent);

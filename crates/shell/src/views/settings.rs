@@ -197,6 +197,7 @@ fn rows(l: &mut List, p: Page) {
             l.toggle(tr("Show seconds"), "", cfg.general.clock_seconds, |c| c.general.clock_seconds ^= true);
             l.toggle(tr("Week starts on Monday"), "", cfg.general.week_starts_monday, |c| c.general.week_starts_monday ^= true);
             l.section("Windows");
+            l.switch(tr("Persistence mode"), tr("Forced startup and stays above Windows"), cfg.general.persistence, Act::Persistence(!cfg.general.persistence));
             l.switch(tr("Start with Windows"), "", st.autostart, Act::Autostart(!st.autostart));
             l.toggle(tr("Replace the taskbar"), tr("The Windows taskbar hides while this runs"), cfg.general.replace_taskbar, |c| c.general.replace_taskbar ^= true);
             l.toggle(tr("Step aside for games"), tr("Hides everything and lets go of the keyboard while a game is full screen"), cfg.games.step_aside, |c| c.games.step_aside ^= true);
@@ -216,7 +217,11 @@ fn rows(l: &mut List, p: Page) {
             accent(l);
             l.field(tr("Typeface"), tr("Name of an installed font; empty for the system one"), Field::Font, "Segoe UI");
             l.section(tr("Motion"));
-            l.pick(tr("Animations"), tr("Smooth's own GPU springs and transitions"), picks!(cfg.look.animations, look.animations; tr("On") => Animations::On, tr("Automatic") => Animations::Auto, tr("Off") => Animations::Off));
+            l.pick(
+                tr("Animations"),
+                tr("Smooth's own GPU springs and transitions"),
+                picks!(cfg.look.animations, look.animations; tr("On") => Animations::On, tr("Automatic") => Animations::Auto, tr("Off") => Animations::Off),
+            );
             l.pick(tr("Character"), "", picks!(cfg.look.style, look.style; tr("Springy") => MotionStyle::Springy, tr("Calm") => MotionStyle::Calm));
             l.pick(tr("Speed"), "", picks!(cfg.look.speed, look.speed; tr("Relaxed") => MotionSpeed::Relaxed, tr("Normal") => MotionSpeed::Normal, tr("Snappy") => MotionSpeed::Snappy));
             l.toggle(tr("Scroll long titles"), "", cfg.look.marquee, |c| c.look.marquee ^= true);

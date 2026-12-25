@@ -488,11 +488,7 @@ impl Page {
                     if fresh && s.magnify {
                         holder.SetCenterPoint(Vector3 { X: r.w / 2.0, Y: r.h / 2.0, Z: 0.0 })?;
                     }
-                    let want_zoom = s.magnify
-                        && cx.st.cfg.bar.magnify
-                        && !cx.motion.reduced
-                        && self.hovered_sprite.as_deref() == Some(&s.key)
-                        && self.held.as_deref() != Some(&s.key);
+                    let want_zoom = s.magnify && cx.st.cfg.bar.magnify && !cx.motion.reduced && self.hovered_sprite.as_deref() == Some(&s.key) && self.held.as_deref() != Some(&s.key);
                     let lift = if want_zoom { self.sprite_lift(cx) } else { 0.0 };
                     if live.zoomed != want_zoom {
                         live.zoomed = want_zoom;
@@ -661,11 +657,7 @@ impl Page {
 
     pub fn hover(&mut self, cx: &Cx, p: Option<Place>) -> Result<()> {
         let k = cx.scale;
-        let next_sprite = p
-            .and_then(|p| self.spot(p))
-            .and_then(|s| s.pic.as_deref())
-            .filter(|key| self.sprites.get(*key).is_some_and(|l| l.sprite.magnify))
-            .map(str::to_string);
+        let next_sprite = p.and_then(|p| self.spot(p)).and_then(|s| s.pic.as_deref()).filter(|key| self.sprites.get(*key).is_some_and(|l| l.sprite.magnify)).map(str::to_string);
         if next_sprite != self.hovered_sprite {
             let prev = self.hovered_sprite.take();
             let lift = self.sprite_lift(cx);

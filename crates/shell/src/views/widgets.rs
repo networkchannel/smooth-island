@@ -111,11 +111,7 @@ pub fn draw(ui: &mut Ui, w: &What) {
             }
         }
         Island::Disk => {
-            let right = if st.stats.disks.is_empty() {
-                String::new()
-            } else {
-                format!("{} {}", bytes(disk_totals(st).0), tr("free"))
-            };
+            let right = if st.stats.disks.is_empty() { String::new() } else { format!("{} {}", bytes(disk_totals(st).0), tr("free")) };
             title(ui, &mut a, tr("Disks"), &right);
             a.cut_top(4.0);
             for d in &st.stats.disks {

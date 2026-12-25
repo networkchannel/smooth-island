@@ -277,11 +277,7 @@ impl Overlay {
         let cx = Cx { gfx: &self.gfx, st, motion, ctx: self.ctx, scale: self.scale };
         let di = st.cfg.bar.dynamic_island;
         for (i, s) in &mut self.bar {
-            let st_i = if di && *i == Island::Pill && matches!(s.what, What::Island(Island::Pill)) {
-                &self.island
-            } else {
-                &self.style
-            };
+            let st_i = if di && *i == Island::Pill && matches!(s.what, What::Island(Island::Pill)) { &self.island } else { &self.style };
             s.redo(&cx, st_i)?;
         }
         for s in [&mut self.pop, &mut self.sheet, &mut self.menu, &mut self.tip, &mut self.cargo].into_iter().flatten() {
@@ -807,10 +803,7 @@ impl Overlay {
         let _ = s.glass.lift(if up && !motion.reduced { dy.round() } else { 0.0 }, if di_pill { motion.follow() } else { motion.feedback() });
         if di_pill {
             let factor = if tucked { 1.0 } else { 1.022 };
-            let _ = s.glass.hover_scale(
-                if up && !motion.reduced { factor } else { 1.0 },
-                if up { motion.island_morph() } else { motion.island_collapse() },
-            );
+            let _ = s.glass.hover_scale(if up && !motion.reduced { factor } else { 1.0 }, if up { motion.island_morph() } else { motion.island_collapse() });
         }
     }
     /// Would something of this size show here, with the pointer there on the desktop?

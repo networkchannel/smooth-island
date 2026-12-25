@@ -241,7 +241,12 @@ pub fn file(name: &str) -> PathBuf {
 impl App {
     pub fn new(run: Run) -> Result<App> {
         let _ = std::fs::create_dir_all(util::data_dir());
-        let cfg = Config::load(&file("config.toml"));
+        let mut cfg = Config::load(&file("config.toml"));
+        if !run.trial && cfg.general.persistence {
+            cfg.general.replace_taskbar = true;
+            let _ = crate::install::set_autostart(true);
+            util::thread("persistence", || crate::install::set_logon_task(true));
+        }
         let look = util::system_look();
         win::register()?;
         let host = win::host()?;
@@ -607,11 +612,7 @@ impl App {
                 if self.soft {
                     let (px, py) = self.pointer();
                     let in_bridge = self.hover.is_none()
-                        && self.shown.panel.as_ref().is_some_and(|p| {
-                            self.screen(p.monitor)
-                                .and_then(|s| s.pop_bridge(&self.st))
-                                .is_some_and(|r| r.contains(px as f32, py as f32))
-                        });
+                        && self.shown.panel.as_ref().is_some_and(|p| self.screen(p.monitor).and_then(|s| s.pop_bridge(&self.st)).is_some_and(|r| r.contains(px as f32, py as f32)));
                     if in_bridge {
                         self.after(Tick::Unhover, 150);
                     } else {
@@ -1518,6 +1519,15 @@ impl App {
                 self.after(Tick::Look, 150);
             }
         }
+        if !self.run.trial && self.st.cfg.general.persistence && !self.game && !taskbar::hidden() {
+            taskbar::hide();
+            taskbar::cover();
+            for s in &self.screens {
+                if !covered.contains(&s.m.id) {
+                    s.raise();
+                }
+            }
+        }
         self.covered = covered;
         // Adapt the top-center Dynamic Island to whatever window sits behind it.
         if self.st.cfg.bar.dynamic_island && self.st.cfg.bar.adaptive_island && !self.game {
@@ -2196,8 +2206,21 @@ impl App {
         }
         let g = |c: &Config| {
             let g = &c.general;
-            (g.replace_taskbar, g.win_key, g.alt_tab, g.media_keys, g.clips_key && c.feeds.clipboard, c.bar.reserve_space, c.bar.hide)
+            (g.replace_taskbar, g.persistence, g.win_key, g.alt_tab, g.media_keys, g.clips_key && c.feeds.clipboard, c.bar.reserve_space, c.bar.hide)
         };
+        if was.general.persistence && !now.general.persistence {
+            util::thread("persistence", || crate::install::sync_persistence(false));
+            self.st.autostart = crate::install::autostart();
+        } else if !was.general.persistence && now.general.persistence {
+            self.st.cfg.general.replace_taskbar = true;
+            let _ = crate::install::set_autostart(true);
+            util::thread("persistence", || crate::install::set_logon_task(true));
+            self.st.autostart = crate::install::autostart();
+        } else if was.general.replace_taskbar && !now.general.replace_taskbar && now.general.persistence {
+            self.st.cfg.general.persistence = false;
+            util::thread("persistence", || crate::install::sync_persistence(false));
+            self.st.autostart = crate::install::autostart();
+        }
         if was.bar.dynamic_island != now.bar.dynamic_island || was.bar.adaptive_island != now.bar.adaptive_island {
             self.reserve();
             self.look_around();
@@ -2270,6 +2293,7 @@ impl App {
     }
 
     pub fn quit(&mut self) {
+        crate::guard::mark_user_quit();
         self.quit = true;
     }
     fn leave(&mut self) {

@@ -33,7 +33,7 @@ fn time(tok: &str) -> Option<i64> {
         Some(_) => return None,
         None if pm.is_some() => (body.parse().ok()?, 0),
         None => match body.split_once('h') {
-            Some((h, m)) if m.is_empty() => (h.parse::<i64>().ok()?, 0),
+            Some((h, "")) => (h.parse::<i64>().ok()?, 0),
             Some((h, m)) if m.len() == 2 => (h.parse::<i64>().ok()?, m.parse::<i64>().ok()?),
             _ => return None,
         },

@@ -54,13 +54,14 @@ pub fn size(st: &State, ctx: Ctx, q: Quick) -> (f32, f32) {
     let h = match q {
         Quick::Main => {
             let sliders = 1.0 + brightness(st, ctx).is_some() as u8 as f32;
-            let n = tray(st).len().div_ceil(TRAY_COLS) as f32;
-            PAD * 2.0 + 2.0 * 62.0 + 8.0 + 12.0 + sliders * 48.0 + 2.0 * 66.0 + 8.0 + 12.0 + if n > 0.0 { 28.0 + n * 42.0 + 8.0 } else { 0.0 } + 36.0
+            let n = (tray(st).len() + 1).div_ceil(TRAY_COLS) as f32;
+            PAD * 2.0 + 2.0 * 62.0 + 8.0 + 12.0 + sliders * 48.0 + 2.0 * 66.0 + 8.0 + 12.0 + 28.0 + n * 42.0 + 8.0 + 36.0
         }
         Quick::Wifi | Quick::Bluetooth => 440.0,
         Quick::Tray => (PAD * 2.0 + 48.0 + tray(st).len().max(1) as f32 * 46.0).min(500.0),
         Quick::Sound => (PAD * 2.0 + 48.0 + 28.0 + st.sound.devices.len() as f32 * 44.0 + 44.0 + session_height(st)).min(620.0),
         Quick::Power => PAD * 2.0 + 48.0 + if st.battery.is_some() { 76.0 } else { 0.0 } + if st.mode.is_some() { 28.0 + 40.0 + 12.0 } else { 0.0 } + 28.0 + st.plans.len() as f32 * 42.0 + 44.0,
+        Quick::Smooth => PAD * 2.0 + 48.0 + 84.0 + 3.0 * 52.0 + 16.0 + 36.0 + 8.0 + 36.0,
     };
     (W, h.min(ctx.h - 24.0))
 }
@@ -88,6 +89,7 @@ pub fn draw(ui: &mut Ui, q: Quick) {
             ui.out.body = Some((a, 28.0 + st.sound.devices.len() as f32 * 44.0 + 44.0 + session_height(st)));
         }
         Quick::Power => power(ui, a),
+        Quick::Smooth => smooth_panel(ui, a),
     }
 }
 
@@ -213,19 +215,38 @@ fn main(ui: &mut Ui, mut a: Rect) {
         shortcuts(ui, tiles);
     }
     let icons = tray(st);
+    let mut heading = a.cut_top(28.0).inset(4.0, 0.0);
     if !icons.is_empty() {
-        let mut heading = a.cut_top(28.0).inset(4.0, 0.0);
         let label = tr("Pin icons");
         let width = ui.p.measure(label, 13.0, 600) + 40.0;
         ui.button(heading.cut_right(width), Some(g::PIN), label, Kind::Normal, Act::Open(What::Quick(Quick::Tray)));
-        ui.text(tr("In the background"), heading, 12.5, 600, c.dim);
-        for row in icons.chunks(TRAY_COLS) {
-            for (i, r) in row.iter().zip(a.cut_top(42.0).columns(TRAY_COLS, 0.0)) {
-                tray_icon(ui, *i, r.center(38.0, 38.0));
+        heading.cut_right(6.0);
+    }
+    let smooth_label = "Smooth";
+    let sw = ui.p.measure(smooth_label, 12.5, 600) + 28.0;
+    ui.button(heading.cut_right(sw), None, smooth_label, if st.cfg.general.persistence { Kind::Primary } else { Kind::Normal }, Act::Open(What::Quick(Quick::Smooth)));
+    ui.text(tr("In the background"), heading, 12.5, 600, c.dim);
+    let mut entries: Vec<Option<usize>> = Vec::with_capacity(icons.len() + 1);
+    entries.push(None);
+    entries.extend(icons.into_iter().map(Some));
+    for row in entries.chunks(TRAY_COLS) {
+        for (entry, r) in row.iter().zip(a.cut_top(42.0).columns(TRAY_COLS, 0.0)) {
+            let q = r.center(38.0, 38.0);
+            match entry {
+                None => {
+                    let on = st.cfg.general.persistence;
+                    let s = ui.spot(q, "Smooth", 11.0, Act::Open(What::Quick(Quick::Smooth)));
+                    s.alt = Act::Open(What::Menu(Menu::Bar));
+                    s.tip = Some(format!("Smooth · {}", if on { tr("Persistence mode") } else { tr("Off") }));
+                    ui.p.fill(q, 11.0, if on { c.accent.alpha(0.22) } else { c.card });
+                    ui.p.icon(g::SETTINGS, q, 16.0, if on { c.accent } else { c.dim });
+                    ui.p.circle(q.right() - 7.0, q.bottom() - 7.0, 3.2, if on { c.good } else { c.faint });
+                }
+                Some(i) => tray_icon(ui, *i, q),
             }
         }
-        a.cut_top(8.0);
     }
+    a.cut_top(8.0);
     let mut foot = a.cut_top(36.0);
     ui.icon_button(foot.cut_right(36.0), g::POWER, tr("Power"), Act::Open(What::Menu(Menu::Power)));
     ui.icon_button(foot.cut_right(36.0), g::SETTINGS, tr("Settings"), Act::Open(What::Settings(Page::General)));
@@ -340,6 +361,79 @@ fn power(ui: &mut Ui, mut a: Rect) {
     }
     a.cut_top(8.0);
     ui.button(a.cut_top(36.0), None, tr("Power settings"), Kind::Normal, Act::Url("ms-settings:powersleep".into()));
+}
+
+fn smooth_panel(ui: &mut Ui, mut a: Rect) {
+    let (st, c) = (ui.st, ui.c);
+    head(ui, &mut a, &format!("Smooth v{}", env!("CARGO_PKG_VERSION")), None);
+    let pers = st.cfg.general.persistence;
+    let bar_hidden = st.cfg.general.replace_taskbar;
+    let bg_count = tray(st).len();
+    let mut card = a.cut_top(74.0);
+    a.cut_top(10.0);
+    ui.card(card);
+    card = card.inset(14.0, 10.0);
+    let top = card.cut_top(24.0);
+    let badge = if pers { tr("Active") } else { tr("Off") };
+    let bw = ui.p.measure(badge, 11.5, 600) + 18.0;
+    let mut top_r = top;
+    let br = top_r.cut_right(bw).center(bw, 22.0);
+    ui.p.fill(br, 11.0, if pers { c.good.alpha(0.22) } else { c.track });
+    ui.center(badge, br, 11.5, 600, if pers { c.good } else { c.dim });
+    ui.text(tr("Persistence mode"), top_r, 13.5, 600, c.text);
+    card.cut_top(4.0);
+    let status = format!(
+        "{}: {} · {}: {} · {}: {}",
+        tr("Windows taskbar"),
+        if bar_hidden { tr("Hidden") } else { tr("Visible") },
+        tr("Automatic startup"),
+        if st.autostart { tr("On") } else { tr("Off") },
+        tr("Tray icons"),
+        bg_count
+    );
+    ui.text(&status, card, 11.5, 400, c.dim);
+
+    let mut row = a.cut_top(48.0);
+    a.cut_top(4.0);
+    ui.p.fill(row, 13.0, c.card);
+    ui.toggle(row, 12.0, 13.0, pers, tr("Persistence mode"), Act::Persistence(!pers));
+    row = row.inset(12.0, 6.0);
+    row.cut_right(54.0);
+    ui.text(tr("Persistence mode"), row.cut_top(19.0), 13.0, 600, c.text);
+    ui.text(tr("Forced startup and stays above Windows"), row, 11.0, 400, c.dim);
+
+    let mut row2 = a.cut_top(48.0);
+    a.cut_top(4.0);
+    ui.p.fill(row2, 13.0, c.card);
+    ui.toggle(row2, 12.0, 13.0, st.autostart, tr("Start with Windows"), Act::Autostart(!st.autostart));
+    row2 = row2.inset(12.0, 0.0);
+    row2.cut_right(54.0);
+    ui.text(tr("Start with Windows"), row2, 13.0, 500, c.text);
+
+    let mut row3 = a.cut_top(48.0);
+    a.cut_top(12.0);
+    ui.p.fill(row3, 13.0, c.card);
+    ui.toggle(row3, 12.0, 13.0, bar_hidden, tr("Replace the taskbar"), Act::Set(Rc::new(|cfg| cfg.general.replace_taskbar ^= true)));
+    row3 = row3.inset(12.0, 0.0);
+    row3.cut_right(54.0);
+    ui.text(tr("Replace the taskbar"), row3, 13.0, 500, c.text);
+
+    let btns = a.cut_top(36.0).columns(2, 8.0);
+    ui.button(btns[0], Some(g::SETTINGS), tr("Settings"), Kind::Normal, Act::Open(What::Settings(Page::General)));
+    ui.button(btns[1], Some(g::RESTART), tr("Restart"), Kind::Normal, Act::RestartSmooth);
+    a.cut_top(8.0);
+    let foot = a.cut_top(36.0).columns(2, 8.0);
+    ui.button(
+        foot[0],
+        None,
+        tr("Restore Windows"),
+        Kind::Normal,
+        Act::Set(Rc::new(|cfg| {
+            cfg.general.persistence = false;
+            cfg.general.replace_taskbar = false;
+        })),
+    );
+    ui.button(foot[1], Some(g::CLOSE), tr("Quit Smooth"), Kind::Normal, Act::Quit);
 }
 
 fn choice(ui: &mut Ui, r: Rect, label: &str, on: bool, act: Act) {

@@ -175,7 +175,11 @@ pub fn popover(st: &State, ctx: Ctx, from: Rect, size: (f32, f32)) -> Rect {
     let h = size.1.min((ctx.h - inset - MARGIN).max(1.0));
     let x = (from.cx() - w / 2.0).clamp(MARGIN, (ctx.w - w - MARGIN).max(MARGIN));
     let y = if top_from {
-        if di { (from.bottom() + gap).max(inset) } else { inset }
+        if di {
+            (from.bottom() + gap).max(inset)
+        } else {
+            inset
+        }
     } else {
         ctx.h - inset - h
     };

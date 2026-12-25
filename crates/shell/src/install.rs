@@ -23,6 +23,7 @@ const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 /// Task Manager's switch for it.
 const APPROVED: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
 const REMOVE: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Smooth";
+const LOGON_TASK: &str = "SmoothPersistence";
 
 fn exe() -> PathBuf {
     std::env::current_exe().unwrap_or_default()
@@ -42,6 +43,51 @@ pub fn set_autostart(on: bool) -> Done {
     } else {
         util::reg_delete(HKEY_CURRENT_USER, RUN, APP);
         Ok(())
+    }
+}
+
+fn startup_link() -> PathBuf {
+    folder("APPDATA", r"Microsoft\Windows\Start Menu\Programs\Startup\Smooth.lnk")
+}
+
+/// Register or remove a user-level logon scheduled task (`schtasks`, no UAC required),
+/// falling back to a Startup folder shortcut if `schtasks` is unavailable or denied.
+pub fn set_logon_task(on: bool) {
+    if cfg!(test) || std::env::var_os("SMOOTH_HOME").is_some() {
+        return;
+    }
+    let mut cmd = Command::new("schtasks");
+    cmd.creation_flags(CREATE_NO_WINDOW.0).stdout(Stdio::null()).stderr(Stdio::null());
+    if on {
+        let task_cmd = format!("\"{}\"", exe().display());
+        cmd.args(["/Create", "/F", "/SC", "ONLOGON", "/TN", LOGON_TASK, "/TR", &task_cmd]);
+        let ok = cmd.status().is_ok_and(|s| s.success());
+        if !ok {
+            unsafe {
+                let hr = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+                let _ = apps::write_link(&startup_link(), &exe().to_string_lossy(), "", tr("A shell for Windows 11"));
+                if hr.is_ok() {
+                    windows::Win32::System::Com::CoUninitialize();
+                }
+            }
+        }
+    } else {
+        cmd.args(["/Delete", "/F", "/TN", LOGON_TASK]);
+        let _ = cmd.status();
+        let _ = std::fs::remove_file(startup_link());
+    }
+}
+
+/// Synchronize forced startup mechanisms with the user's persistence preference.
+pub fn sync_persistence(on: bool) {
+    if cfg!(test) || std::env::var_os("SMOOTH_HOME").is_some() {
+        return;
+    }
+    if on {
+        let _ = set_autostart(true);
+        set_logon_task(true);
+    } else {
+        set_logon_task(false);
     }
 }
 
@@ -125,6 +171,8 @@ pub fn uninstall() -> Done {
     std::thread::sleep(Duration::from_millis(1500));
     taskbar::restore();
     let _ = claude_undo();
+    crate::guard::mark_user_quit();
+    set_logon_task(false);
     set_autostart(false)?;
     let _ = std::fs::remove_file(shortcut());
     if exe() == to {
