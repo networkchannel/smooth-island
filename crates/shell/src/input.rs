@@ -242,12 +242,31 @@ impl App {
                 if slot == Slot::Bar(Island::Apps) {
                     self.screens[k].magnify(None, self.motion);
                 }
+                if slot == Slot::Bar(Island::Pill) {
+                    self.cancel(Tick::IslandPeek);
+                    if self.st.island_peek {
+                        self.after(Tick::IslandUnpeek, 220);
+                    }
+                }
             }
         }
         if let Some((_, slot, place)) = hit {
             let _ = self.screens[n].with(&self.st, self.motion, slot, |cx, s| s.page.hover(cx, place));
             if let (Slot::Bar(i), true) = (slot, was.is_none_or(|w| (w.0, w.1) != (win, slot))) {
                 self.screens[n].lift(&self.st, i, true, self.motion);
+                if i == Island::Pill {
+                    self.cancel(Tick::IslandUnpeek);
+                    if self.st.cfg.bar.dynamic_island && self.st.cfg.bar.adaptive_island && !self.st.island_peek {
+                        let delay = match self.st.island_mode {
+                            IslandMode::Tucked => 130,
+                            IslandMode::Compact => 90,
+                            IslandMode::Full => 0,
+                        };
+                        if delay > 0 {
+                            self.after(Tick::IslandPeek, delay);
+                        }
+                    }
+                }
             }
             if over_apps && !matches!(was, Some((w, Slot::Bar(Island::Apps), _)) if w == win) {
                 self.screens[n].magnify(at.map(|a| a.0), self.motion);

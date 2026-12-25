@@ -340,7 +340,7 @@ impl Overlay {
                     let opens = was_island && !is_island;
                     let closes = !was_island && is_island;
                     let di_pill = st.cfg.bar.dynamic_island && *i == Island::Pill;
-                    let morphed = di_pill && is_island && ((r.w - s.rect.w).abs() > 1.5 || (r.h - s.rect.h).abs() > 1.5);
+                    let morphed = di_pill && is_island && ((r.w - s.rect.w).abs() > 1.5 || (r.h - s.rect.h).abs() > 1.5 || (r.y - s.rect.y).abs() > 0.5);
                     let grew = r.w > s.rect.w + 1.0 || r.h > s.rect.h + 1.0;
                     if di_pill && (opens || closes) {
                         let _ = s.glass.style(&self.island_style(st, *i, &what), &st.pal);
@@ -773,11 +773,19 @@ impl Overlay {
     /// An island rises to meet the pointer.
     pub fn lift(&self, st: &State, i: Island, up: bool, motion: Motion) {
         let Some(s) = self.surface(Slot::Bar(i)).filter(|s| i != Island::Apps && matches!(s.what, What::Island(_))) else { return };
-        let dy = if is_top(st, i) { 2.5 } else { -3.0 } * self.scale;
+        let tucked = st.cfg.bar.dynamic_island && i == Island::Pill && st.island_visual() == IslandMode::Tucked;
+        let dy = if tucked {
+            1.0
+        } else if is_top(st, i) {
+            2.5
+        } else {
+            -3.0
+        } * self.scale;
         let _ = s.glass.lift(if up && !motion.reduced { dy.round() } else { 0.0 }, motion.follow());
         if st.cfg.bar.dynamic_island && i == Island::Pill {
+            let factor = if tucked { 1.06 } else { 1.032 };
             let _ = s.glass.hover_scale(
-                if up && !motion.reduced { 1.032 } else { 1.0 },
+                if up && !motion.reduced { factor } else { 1.0 },
                 if up { motion.island_morph() } else { motion.island_collapse() },
             );
         }

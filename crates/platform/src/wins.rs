@@ -409,6 +409,110 @@ pub fn reaches(h: isize, monitor: isize, (l, t, r, b): (i32, i32, i32, i32)) -> 
         q.left < r && q.right > l && q.top < b && q.bottom > t
     }
 }
+/// What kind of window occupies the top-center strip behind the Dynamic Island.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TopKind {
+    Clear,
+    Titlebar,
+    TopChrome,
+}
+
+pub fn classify_top_app(exe: &str, class: &str) -> TopKind {
+    if matches!(class, "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd" | "SmoothShell" | "SmoothWallpaper") {
+        return TopKind::Clear;
+    }
+    if matches!(class, "CabinetWClass" | "CASCADIA_HOSTING_WINDOW_CLASS") {
+        return TopKind::TopChrome;
+    }
+    let stem = file_stem(exe).to_lowercase();
+    if matches!(
+        stem.as_str(),
+        "chrome"
+            | "brave"
+            | "msedge"
+            | "firefox"
+            | "zen"
+            | "opera"
+            | "opera_gx"
+            | "vivaldi"
+            | "arc"
+            | "waterfox"
+            | "librewolf"
+            | "floorp"
+            | "chromium"
+            | "thorium"
+            | "helium"
+            | "code"
+            | "code - insiders"
+            | "cursor"
+            | "windsurf"
+            | "antigravity"
+            | "zed"
+            | "idea64"
+            | "pycharm64"
+            | "webstorm64"
+            | "clion64"
+            | "goland64"
+            | "rider64"
+            | "rustrover64"
+            | "devenv"
+            | "sublime_text"
+            | "notepad++"
+            | "windowsterminal"
+            | "wezterm-gui"
+            | "alacritty"
+            | "kitty"
+            | "mintty"
+            | "tabby"
+            | "hyper"
+            | "files"
+            | "winword"
+            | "excel"
+            | "powerpnt"
+            | "onenote"
+            | "outlook"
+            | "olk"
+            | "figma"
+            | "photoshop"
+            | "illustrator"
+            | "premiere"
+            | "afterfx"
+            | "resolve"
+            | "blender"
+            | "notion"
+            | "obsidian"
+            | "slack"
+            | "teams"
+            | "ms-teams"
+            | "postman"
+            | "insomnia"
+    ) {
+        TopKind::TopChrome
+    } else {
+        TopKind::Titlebar
+    }
+}
+
+/// Classify a window touching the top-center zone of `monitor`.
+pub fn top_kind(h: isize, monitor: isize, zone: (i32, i32, i32, i32), exe: &str) -> TopKind {
+    unsafe {
+        let w = hwnd(h);
+        if h == 0 || !IsWindowVisible(w).as_bool() || cloaked(w) {
+            return TopKind::Clear;
+        }
+        let mut pid = 0;
+        GetWindowThreadProcessId(w, Some(&mut pid));
+        if pid == GetCurrentProcessId() {
+            return TopKind::Clear;
+        }
+        let ex = WINDOW_EX_STYLE(GetWindowLongW(w, GWL_EXSTYLE) as u32);
+        if overlay_style(ex) || !reaches(h, monitor, zone) {
+            return TopKind::Clear;
+        }
+        classify_top_app(exe, &class(w))
+    }
+}
+
 /// Windows itself says a full-screen game is running.
 pub fn game_running() -> bool {
     unsafe { SHQueryUserNotificationState().is_ok_and(|s| s == QUNS_RUNNING_D3D_FULL_SCREEN) }
@@ -600,5 +704,16 @@ mod tests {
         assert!(overlay_style(WS_EX_NOACTIVATE));
         assert!(!overlay_style(WS_EX_TOOLWINDOW));
         assert!(!overlay_style(WS_EX_TOPMOST));
+    }
+    #[test]
+    fn classifies_top_center_windows() {
+        assert_eq!(classify_top_app(r"C:\Windows\explorer.exe", "Progman"), TopKind::Clear);
+        assert_eq!(classify_top_app(r"C:\Program Files\Smooth\smooth.exe", "SmoothShell"), TopKind::Clear);
+        assert_eq!(classify_top_app(r"C:\Windows\explorer.exe", "CabinetWClass"), TopKind::TopChrome);
+        assert_eq!(classify_top_app(r"C:\Program Files\BraveSoftware\Brave-Browser\Application\brave.exe", "Chrome_WidgetWin_1"), TopKind::TopChrome);
+        assert_eq!(classify_top_app(r"C:\Users\dev\AppData\Local\Programs\Microsoft VS Code\Code.exe", "Chrome_WidgetWin_1"), TopKind::TopChrome);
+        assert_eq!(classify_top_app(r"C:\Windows\System32\WindowsTerminal.exe", "CASCADIA_HOSTING_WINDOW_CLASS"), TopKind::TopChrome);
+        assert_eq!(classify_top_app(r"C:\Windows\System32\notepad.exe", "Notepad"), TopKind::Titlebar);
+        assert_eq!(classify_top_app(r"C:\Program Files\Discord\Discord.exe", "Chrome_WidgetWin_1"), TopKind::Titlebar);
     }
 }

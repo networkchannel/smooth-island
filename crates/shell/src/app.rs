@@ -85,6 +85,10 @@ pub enum Tick {
     TrayClick,
     /// Give a tray app time to take focus or finish exiting.
     TrayMenu,
+    /// Expand the adaptive Dynamic Island after a short hover intent.
+    IslandPeek,
+    /// Return the adaptive Dynamic Island to its tucked/compact state after hover leaves.
+    IslandUnpeek,
 }
 
 struct TrayMenu {
@@ -575,6 +579,18 @@ impl App {
             }
             Tick::Cover => taskbar::cover(),
             Tick::Tip => self.show_tip(),
+            Tick::IslandPeek => {
+                if matches!(self.hover, Some((_, Slot::Bar(Island::Pill), _))) && !self.st.island_peek {
+                    self.st.island_peek = true;
+                    self.dirty |= topic::PILL;
+                }
+            }
+            Tick::IslandUnpeek => {
+                if !matches!(self.hover, Some((_, Slot::Bar(Island::Pill), _))) && self.st.island_peek {
+                    self.st.island_peek = false;
+                    self.dirty |= topic::PILL;
+                }
+            }
             Tick::Unhover => {
                 if self.soft {
                     self.close(false);
@@ -1280,7 +1296,7 @@ impl App {
     /// Keep maximised windows off the bar, or keep an eye on whether they reach it.
     fn reserve(&mut self) {
         let c = &self.st.cfg;
-        wins::FOLLOW.store(c.bar.hide == Hide::Covered, Relaxed);
+        wins::FOLLOW.store(c.bar.hide == Hide::Covered || (c.bar.dynamic_island && c.bar.adaptive_island), Relaxed);
         let on = c.bar.reserve_space && c.bar.hide == Hide::Never && c.general.replace_taskbar && !self.run.trial;
         for s in &mut self.screens {
             s.reserve(&self.st, on);
@@ -1417,6 +1433,44 @@ impl App {
             }
         }
         self.covered = covered;
+        // Adapt the top-center Dynamic Island to whatever window sits behind it.
+        if self.st.cfg.bar.dynamic_island && self.st.cfg.bar.adaptive_island && !self.game {
+            let mode = self
+                .screens
+                .iter()
+                .find(|s| !self.covered.contains(&s.m.id))
+                .map(|s| {
+                    let cx = s.m.x + s.m.w / 2;
+                    let half = (220.0 * s.scale).round() as i32;
+                    let h = (52.0 * s.scale).round() as i32;
+                    let zone = (cx - half, s.m.y, cx + half, s.m.y + h);
+                    let top = self
+                        .st
+                        .wins
+                        .iter()
+                        .filter(|w| w.monitor == s.m.id && !w.minimized)
+                        .map(|w| wins::top_kind(w.hwnd, s.m.id, zone, &w.exe))
+                        .find(|k| *k != wins::TopKind::Clear)
+                        .unwrap_or(wins::TopKind::Clear);
+                    match top {
+                        wins::TopKind::TopChrome => IslandMode::Tucked,
+                        wins::TopKind::Titlebar => IslandMode::Compact,
+                        wins::TopKind::Clear => IslandMode::Full,
+                    }
+                })
+                .unwrap_or(IslandMode::Full);
+            if mode != self.st.island_mode {
+                self.st.island_mode = mode;
+                if mode == IslandMode::Full {
+                    self.st.island_peek = false;
+                }
+                self.dirty |= topic::PILL;
+            }
+        } else if self.st.island_mode != IslandMode::Full || self.st.island_peek {
+            self.st.island_mode = IslandMode::Full;
+            self.st.island_peek = false;
+            self.dirty |= topic::PILL;
+        }
         if let Some(lw) = &mut self.live_wall {
             lw.set_paused(!self.visible || !self.covered.is_empty());
         }
@@ -2022,6 +2076,10 @@ impl App {
             let g = &c.general;
             (g.replace_taskbar, g.win_key, g.alt_tab, g.media_keys, g.clips_key && c.feeds.clipboard, c.bar.reserve_space, c.bar.hide)
         };
+        if was.bar.dynamic_island != now.bar.dynamic_island || was.bar.adaptive_island != now.bar.adaptive_island {
+            self.reserve();
+            self.look_around();
+        }
         if g(&was) != g(&now) {
             self.take_over();
             self.look_around();

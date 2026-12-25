@@ -26,7 +26,16 @@ pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f
                 Some((Island::Pill, s)) => s,
                 _ => bar::size(st, sh, *ctx, Island::Pill),
             };
-            rect(((ctx.w - pw) / 2.0).round(), 6.0, pw, ph)
+            let py = if matches!(grown, Some((Island::Pill, _))) {
+                6.0
+            } else {
+                match st.island_visual() {
+                    crate::state::IslandMode::Full => 6.0,
+                    crate::state::IslandMode::Compact => 3.0,
+                    crate::state::IslandMode::Tucked => 0.0,
+                }
+            };
+            rect(((ctx.w - pw) / 2.0).round(), py, pw, ph)
         };
         let bottom_order: Vec<Island> = order.iter().copied().filter(|i| *i != Island::Pill).collect();
         let mid = bottom_order.iter().position(|i| *i == Island::Apps).unwrap_or(0);
@@ -232,6 +241,7 @@ mod tests {
         let sh = shared();
         let (mut ctx, mut st) = screen(1920.0, 1080.0);
         st.cfg.bar.dynamic_island = true;
+        st.cfg.bar.adaptive_island = true;
         st.cfg.bar.order = vec![Island::Disk, Island::Memory, Island::Cpu, Island::Apps, Island::Status, Island::Ai];
         let v = islands(&st, &sh, &mut ctx, None);
         let pill = v.iter().find(|x| x.0 == Island::Pill).unwrap().1;
@@ -240,5 +250,13 @@ mod tests {
         assert!((pill.cx() - 960.0).abs() <= 1.0);
         assert!((apps.cx() - 960.0).abs() <= 1.0);
         assert!(apps.bottom() > 1060.0);
+        st.island_mode = crate::state::IslandMode::Compact;
+        let compact = islands(&st, &sh, &mut ctx, None).into_iter().find(|x| x.0 == Island::Pill).unwrap().1;
+        assert_eq!(compact.y, 3.0);
+        assert_eq!(compact.h, 26.0);
+        st.island_mode = crate::state::IslandMode::Tucked;
+        let tucked = islands(&st, &sh, &mut ctx, None).into_iter().find(|x| x.0 == Island::Pill).unwrap().1;
+        assert_eq!(tucked.y, 0.0);
+        assert_eq!(tucked.h, 7.0);
     }
 }

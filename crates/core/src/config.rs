@@ -164,6 +164,7 @@ pub struct Look {
 pub struct Bar {
     pub edge: Edge,
     pub dynamic_island: bool,
+    pub adaptive_island: bool,
     pub order: Vec<Island>,
     pub all_screens: bool,
     pub hide: Hide,
@@ -292,6 +293,7 @@ impl Default for Bar {
         Self {
             edge: Edge::Bottom,
             dynamic_island: false,
+            adaptive_island: true,
             order: vec![Disk, Memory, Cpu, Status, Pill, Apps, Ai],
             all_screens: true,
             hide: Hide::Never,

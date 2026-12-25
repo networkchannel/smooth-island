@@ -130,17 +130,36 @@ pub fn key(st: &State, w: &What) -> Key {
     use smooth_core::config::Island as I;
     let (shell, content) = match w {
         What::Island(I::Pill) => (
-            match st.pill() {
-                Pill::Media => format!("m{}", st.track.as_ref().map_or("", |t| t.title.as_str())),
-                Pill::Shot => format!("s{}", st.shot.map_or(0, |s| s.id)),
-                Pill::Toast => st.toast.as_ref().map_or(String::new(), |t| format!("t{}{}", t.note.id, t.note.title)),
-                Pill::Idle if st.cfg.bar.dynamic_island => format!(
-                    "di:{}:{}:{}",
-                    !st.in_use.microphone.is_empty(),
-                    !st.in_use.camera.is_empty(),
-                    st.battery.is_some_and(|b| b.charging || b.percent <= 20)
-                ),
-                p => format!("{p:?}"),
+            if st.cfg.bar.dynamic_island {
+                let mode = st.island_visual();
+                match mode {
+                    IslandMode::Tucked => format!(
+                        "Tucked:{}:{}:{}:{}",
+                        st.track.as_ref().is_some_and(|t| t.playing),
+                        st.timer.is_some(),
+                        !st.in_use.microphone.is_empty(),
+                        !st.in_use.camera.is_empty()
+                    ),
+                    _ => match st.pill() {
+                        Pill::Media => format!("{mode:?}:m{}", st.track.as_ref().map_or("", |t| t.title.as_str())),
+                        Pill::Shot => format!("{mode:?}:s{}", st.shot.map_or(0, |s| s.id)),
+                        Pill::Toast => st.toast.as_ref().map_or(String::new(), |t| format!("{mode:?}:t{}{}", t.note.id, t.note.title)),
+                        Pill::Idle => format!(
+                            "{mode:?}:di:{}:{}:{}",
+                            !st.in_use.microphone.is_empty(),
+                            !st.in_use.camera.is_empty(),
+                            st.battery.is_some_and(|b| b.charging || b.percent <= 20)
+                        ),
+                        p => format!("{mode:?}:{p:?}"),
+                    },
+                }
+            } else {
+                match st.pill() {
+                    Pill::Media => format!("m{}", st.track.as_ref().map_or("", |t| t.title.as_str())),
+                    Pill::Shot => format!("s{}", st.shot.map_or(0, |s| s.id)),
+                    Pill::Toast => st.toast.as_ref().map_or(String::new(), |t| format!("t{}{}", t.note.id, t.note.title)),
+                    p => format!("{p:?}"),
+                }
             },
             String::new(),
         ),

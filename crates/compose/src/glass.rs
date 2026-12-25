@@ -225,7 +225,7 @@ impl Glass {
             }
             Backdrop::Wallpaper(b) => self.backdrop.SetBrush(b)?,
             Backdrop::Solid => self.backdrop.SetBrush(&c.CreateColorBrushWithColor(ui_color(p.solid))?)?,
-            Backdrop::Island => self.backdrop.SetBrush(&c.CreateColorBrushWithColor(ui_color(Color { r: 0.022, g: 0.024, b: 0.036, a: 0.985 }))?)?,
+            Backdrop::Island => self.backdrop.SetBrush(&c.CreateColorBrushWithColor(ui_color(Color { r: 0.012, g: 0.014, b: 0.022, a: 0.992 }))?)?,
         }
         if let Some(f) = &*self.frost.borrow() {
             let live = matches!(s.backdrop, Backdrop::Live);
@@ -252,9 +252,9 @@ impl Glass {
         tint.SetStartPoint(Vector2 { X: 0.0, Y: 0.0 })?;
         tint.SetEndPoint(Vector2 { X: 0.0, Y: 1.0 })?;
         if matches!(s.backdrop, Backdrop::Island) {
-            tint.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(0.0, ui_color(Color { r: 1.0, g: 1.0, b: 1.0, a: 0.085 }))?)?;
-            tint.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(0.42, ui_color(Color { r: 1.0, g: 1.0, b: 1.0, a: 0.0 }))?)?;
-            tint.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(1.0, ui_color(Color { r: 1.0, g: 1.0, b: 1.0, a: 0.02 }))?)?;
+            tint.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(0.0, ui_color(Color { r: 1.0, g: 1.0, b: 1.0, a: 0.065 }))?)?;
+            tint.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(0.45, ui_color(Color { r: 1.0, g: 1.0, b: 1.0, a: 0.0 }))?)?;
+            tint.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(1.0, ui_color(Color { r: 1.0, g: 1.0, b: 1.0, a: 0.015 }))?)?;
         } else {
             tint.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(0.0, ui_color(p.tint.0))?)?;
             tint.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(1.0, ui_color(p.tint.1))?)?;
@@ -265,8 +265,9 @@ impl Glass {
         rim.SetStartPoint(Vector2 { X: 0.0, Y: 0.0 })?;
         rim.SetEndPoint(Vector2 { X: 0.0, Y: 1.0 })?;
         if matches!(s.backdrop, Backdrop::Island) {
-            rim.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(0.0, ui_color(Color { r: 1.0, g: 1.0, b: 1.0, a: 0.28 }))?)?;
-            rim.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(1.0, ui_color(Color { r: 1.0, g: 1.0, b: 1.0, a: 0.07 }))?)?;
+            rim.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(0.0, ui_color(Color { r: 1.0, g: 1.0, b: 1.0, a: 0.24 }))?)?;
+            rim.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(0.45, ui_color(Color { r: 1.0, g: 1.0, b: 1.0, a: 0.11 }))?)?;
+            rim.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(1.0, ui_color(Color { r: 1.0, g: 1.0, b: 1.0, a: 0.06 }))?)?;
         } else {
             rim.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(0.0, ui_color(p.rim))?)?;
             rim.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(1.0, ui_color(p.rim.alpha(p.rim.a * 0.3)))?)?;

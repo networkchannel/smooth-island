@@ -488,3 +488,6 @@ Animated wallpaper = Animowana tapeta
 Subtle GPU motion and Liquid Glass orbs behind desktop icons = Subtelny ruch GPU i sfery Liquid Glass za ikonami pulpitu
 Animations = Animacje
 Smooth's own GPU springs and transitions = Własne sprężyny i przejścia GPU Smooth
+Adapt to the active window = Dopasuj do aktywnego okna
+Tuck on browsers and editors, compact in title bars = Chowaj przy przeglądarkach i edytorach, kompaktowo w paskach tytułu
+agents = agenci

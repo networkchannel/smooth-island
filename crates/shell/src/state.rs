@@ -329,6 +329,15 @@ pub enum Pill {
     Idle,
 }
 
+/// Adaptive display mode of the top-center Dynamic Island.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum IslandMode {
+    #[default]
+    Full,
+    Compact,
+    Tucked,
+}
+
 pub struct State {
     pub cfg: Config,
     pub look: os::util::SystemLook,
@@ -378,6 +387,8 @@ pub struct State {
     pub code: Option<Code>,
     pub shot: Option<Shot>,
     pub volume_until: Option<Instant>,
+    pub island_mode: IslandMode,
+    pub island_peek: bool,
     pub tray: Vec<os::tray::Icon>,
 
     pub weather: Option<Weather>,
@@ -460,6 +471,8 @@ impl State {
             code: None,
             shot: None,
             volume_until: None,
+            island_mode: IslandMode::Full,
+            island_peek: false,
             tray: vec![],
             weather: None,
             towns: vec![],
@@ -553,6 +566,27 @@ impl State {
     pub fn pins(&self) -> &[String] {
         self.cfg.bar.pins.as_deref().unwrap_or(&self.taskbar_pins)
     }
+    /// Whether Smooth's own animations are enabled.
+    pub fn animations_on(&self) -> bool {
+        use smooth_core::config::Animations;
+        match self.cfg.look.animations {
+            Animations::On => true,
+            Animations::Off => false,
+            Animations::Auto => self.look.animations,
+        }
+    }
+    /// Effective visual mode of the Dynamic Island (respecting peek and urgent alerts).
+    pub fn island_visual(&self) -> IslandMode {
+        if !self.cfg.bar.dynamic_island
+            || !self.cfg.bar.adaptive_island
+            || self.island_peek
+            || matches!(self.pill(), Pill::Volume | Pill::Toast | Pill::Code | Pill::Shot)
+        {
+            IslandMode::Full
+        } else {
+            self.island_mode
+        }
+    }
     pub fn pill(&self) -> Pill {
         let now = Instant::now();
         let toast = self.toast.as_ref().map(|t| t.until).filter(|t| *t > now);
@@ -633,5 +667,21 @@ mod tests {
             assert_eq!((v.len(), v[0].0, v[0].1), (1, day.at(0), day.add(1).at(0)));
         }
         assert!(st.agenda(d.add(2)).is_empty());
+    }
+    #[test]
+    fn dynamic_island_adapts_unless_peeked_or_urgent() {
+        let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, french: false, polish: false });
+        st.cfg.bar.dynamic_island = true;
+        st.cfg.bar.adaptive_island = true;
+        st.island_mode = IslandMode::Tucked;
+        assert_eq!(st.island_visual(), IslandMode::Tucked);
+        st.island_peek = true;
+        assert_eq!(st.island_visual(), IslandMode::Full);
+        st.island_peek = false;
+        st.volume_until = Some(Instant::now() + std::time::Duration::from_secs(5));
+        assert_eq!(st.island_visual(), IslandMode::Full);
+        st.volume_until = None;
+        st.cfg.bar.adaptive_island = false;
+        assert_eq!(st.island_visual(), IslandMode::Full);
     }
 }
