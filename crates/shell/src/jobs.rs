@@ -357,6 +357,35 @@ pub fn github(link: &Link, user: &str) {
 pub fn claude_file() -> PathBuf {
     data_dir().join("claude.json")
 }
+/// Where the Antigravity CLI status line command leaves its last quota snapshot.
+pub fn antigravity_file() -> PathBuf {
+    data_dir().join("antigravity.json")
+}
+/// Finds the official Antigravity CLI (`agy`) binary if installed.
+pub fn agy_bin() -> Option<PathBuf> {
+    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+        let p = PathBuf::from(local).join(r"agy\bin\agy.exe");
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    if let Some(home) = std::env::var_os("USERPROFILE") {
+        let p = PathBuf::from(home).join(r".local\bin\agy.exe");
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    let path = std::env::var_os("PATH")?;
+    for dir in std::env::split_paths(&path) {
+        for name in ["agy.exe", "agy.cmd"] {
+            let p = dir.join(name);
+            if p.is_file() {
+                return Some(p);
+            }
+        }
+    }
+    None
+}
 fn age(p: &std::path::Path) -> Option<i64> {
     Some(p.metadata().ok()?.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs() as i64)
 }
@@ -365,6 +394,8 @@ fn age(p: &std::path::Path) -> Option<i64> {
 pub struct Found {
     /// Accounts T3 Code knows; `None` when it is not on this PC.
     pub t3: Option<usize>,
+    /// Whether the official Antigravity CLI (`agy`) binary is installed.
+    pub antigravity_cli: bool,
     /// Accounts in each source of one's own.
     pub own: Vec<usize>,
 }
@@ -392,12 +423,16 @@ pub fn limits(link: &Link, cfg: &smooth_core::config::Ai) {
         if cfg.codex {
             all.extend(codex());
         }
+        let agy = agy_bin();
+        if cfg.antigravity {
+            all.extend(antigravity(agy.as_deref()));
+        }
         let files = t3_files();
         let mut t3: Vec<Plan> = files.iter().flatten().filter_map(|f| usage::t3(&std::fs::read_to_string(f).ok()?)).collect();
         // It reads all accounts together, so one that stayed behind was removed there.
         let newest = t3.iter().map(|p| p.seen).max().unwrap_or(0);
         t3.retain(|p| p.seen > newest - 86400);
-        let mut found = Found { t3: files.map(|_| t3.len()), own: vec![] };
+        let mut found = Found { t3: files.map(|_| t3.len()), antigravity_cli: agy.is_some(), own: vec![] };
         if cfg.t3 {
             all.extend(t3);
         }
@@ -415,7 +450,8 @@ pub fn limits(link: &Link, cfg: &smooth_core::config::Ai) {
         all.sort_by_key(|p| match p.id.as_str() {
             "claude" => 0,
             "codex" => 1,
-            _ => 2 + maker.iter().position(|m| *m == p.maker).unwrap_or(0),
+            "antigravity" => 2,
+            _ => 3 + maker.iter().position(|m| *m == p.maker).unwrap_or(0),
         });
         link.send(Msg::Limits(all, found));
     });
@@ -454,6 +490,67 @@ fn codex() -> Option<Plan> {
         f.read_to_end(&mut b).ok()?;
         usage::codex(&String::from_utf8_lossy(&b), *at)
     })
+}
+
+fn antigravity(bin: Option<&std::path::Path>) -> Option<Plan> {
+    let f = antigravity_file();
+    let from_file = std::fs::read_to_string(&f).ok().and_then(|t| usage::antigravity(&t, age(&f)?));
+    let from_cli = bin.and_then(agy_usage);
+    match (from_file, from_cli) {
+        (Some(a), Some(b)) => Some(if b.seen >= a.seen { b } else { a }),
+        (a, b) => a.or(b),
+    }
+}
+
+fn agy_usage(bin: &std::path::Path) -> Option<Plan> {
+    use std::io::Read;
+    use std::os::windows::process::CommandExt;
+    use std::process::{Command, Stdio};
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    static KEPT: Mutex<Option<(Instant, Option<Plan>)>> = Mutex::new(None);
+    if let Ok(g) = KEPT.lock() {
+        if let Some((at, ref p)) = *g {
+            if at.elapsed().as_secs() < 290 {
+                return p.clone();
+            }
+        }
+    }
+    let mut cmd = if bin.extension().is_some_and(|e| e.eq_ignore_ascii_case("cmd")) {
+        let mut c = Command::new("cmd.exe");
+        c.args(["/C", &bin.to_string_lossy(), "usage", "--json"]);
+        c
+    } else {
+        let mut c = Command::new(bin);
+        c.args(["usage", "--json"]);
+        c
+    };
+    cmd.stdout(Stdio::piped()).stderr(Stdio::null()).stdin(Stdio::null()).creation_flags(CREATE_NO_WINDOW);
+    let plan = (|| {
+        let mut child = cmd.spawn().ok()?;
+        let deadline = Instant::now() + Duration::from_secs(8);
+        loop {
+            match child.try_wait().ok()? {
+                Some(status) => {
+                    if !status.success() {
+                        return None;
+                    }
+                    let mut out = String::new();
+                    child.stdout.take()?.read_to_string(&mut out).ok()?;
+                    return usage::antigravity(&out, os::util::now());
+                }
+                None if Instant::now() >= deadline => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return None;
+                }
+                None => std::thread::sleep(Duration::from_millis(50)),
+            }
+        }
+    })();
+    if let Ok(mut g) = KEPT.lock() {
+        *g = Some((Instant::now(), plan.clone()));
+    }
+    plan
 }
 
 /// `screens`: the ones that need a blurred picture, as id, x, y, width, height.

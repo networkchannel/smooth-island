@@ -490,4 +490,6 @@ Animations = Animacje
 Smooth's own GPU springs and transitions = Własne sprężyny i przejścia GPU Smooth
 Adapt to the active window = Dopasuj do aktywnego okna
 Tuck on browsers and editors, compact in title bars = Chowaj przy przeglądarkach i edytorach, kompaktowo w paskach tytułu
+Reads your limits via Antigravity CLI (agy) = Odczytuje limity przez Antigravity CLI (agy)
+Install Antigravity CLI (agy) to detect your account limits = Zainstaluj Antigravity CLI (agy), aby wykrywać limity
 agents = agenci

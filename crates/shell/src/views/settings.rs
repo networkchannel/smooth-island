@@ -353,6 +353,11 @@ fn rows(l: &mut List, p: Page) {
                 l.button("Claude Code", tr("Reads your limits from its status line, never your account"), tr("Connect"), Act::ClaudeSetup);
             }
             l.toggle("Codex", tr("Reads what it writes down on this PC"), cfg.ai.codex, |c| c.ai.codex ^= true);
+            if st.found.antigravity_cli {
+                l.toggle("Antigravity", tr("Reads your limits via Antigravity CLI (agy)"), cfg.ai.antigravity, |c| c.ai.antigravity ^= true);
+            } else {
+                l.button("Antigravity", tr("Install Antigravity CLI (agy) to detect your account limits"), tr("Copy"), Act::Copy("irm https://antigravity.google/cli/install.ps1 | iex".into()));
+            }
             for (i, s) in cfg.ai.sources.iter().enumerate() {
                 let name = if s.starts_with("https://") { short_url(s) } else { smooth_platform::util::file_stem(s) };
                 let sub = match st.found.own.get(i) {

@@ -220,10 +220,128 @@ pub fn t3(json: &str) -> Option<Plan> {
     })
 }
 
+/// Reads Antigravity CLI quota from either `agy usage --json` or a `statusLine` JSON payload.
+pub fn antigravity(json: &str, seen: i64) -> Option<Plan> {
+    let v: Value = serde_json::from_str(json).ok()?;
+    let used_of = |w: &Value| {
+        if let Some(f) = num(w, &["remaining_fraction", "remainingFraction"]) {
+            return Some(((1.0 - f) * 100.0).clamp(0.0, 100.0) as f32);
+        }
+        if let Some(p) = num(w, &["remaining_percent", "remainingPercent", "remaining_percentage"]) {
+            return Some((100.0 - p).clamp(0.0, 100.0) as f32);
+        }
+        num(w, &["used_percent", "usedPercent", "used_percentage"]).map(|p| p.clamp(0.0, 100.0) as f32)
+    };
+    let reset_of = |w: &Value| {
+        for k in ["reset_time", "resetTime", "resets_at", "resetsAt"] {
+            if let Some(m) = w.get(k).and_then(moment) {
+                return if m > 0 { m } else { 0 };
+            }
+        }
+        num(w, &["reset_in_seconds", "resetInSeconds"]).filter(|s| *s > 0.0).map(|s| seen + secs(s)).unwrap_or(0)
+    };
+    let len_of = |s: &str, w: Option<&Value>| {
+        if let Some(m) = w.and_then(|x| num(x, &["window_minutes", "windowDurationMins"])) {
+            if m > 0.0 {
+                return length(Some(m));
+            }
+        }
+        let s = s.to_ascii_lowercase();
+        if s.contains("5h") || s.contains("five") {
+            5 * 3600
+        } else if s.contains("7d") || s.contains("week") {
+            7 * DAY
+        } else if s.contains("30d") || s.contains("month") {
+            30 * DAY
+        } else if s.contains("1d") || s.contains("day") || s.contains("daily") {
+            DAY
+        } else {
+            0
+        }
+    };
+    let short_span = |len: i64| match len {
+        l if l > 0 && l < DAY => format!("{}h", l / 3600),
+        l if l == DAY => "1d".into(),
+        l if l == 7 * DAY => "7d".into(),
+        l if l >= 28 * DAY => "30d".into(),
+        _ => String::new(),
+    };
+    let mut windows = vec![];
+    let groups = v
+        .pointer("/command/data/groups")
+        .or_else(|| v.pointer("/data/groups"))
+        .or_else(|| v.get("groups"))
+        .and_then(Value::as_array);
+    if let Some(groups) = groups {
+        for g in groups {
+            let gid = g.get("id").and_then(Value::as_str).unwrap_or_default();
+            let gname = g.get("description").or_else(|| g.get("name")).and_then(Value::as_str).unwrap_or(gid);
+            let low = format!("{gid} {gname}").to_ascii_lowercase();
+            let primary = low.contains("gemini");
+            let pool = if low.contains("claude") || low.contains("gpt") || low.contains("3p") {
+                "Claude/GPT".to_string()
+            } else {
+                gname.to_string()
+            };
+            let Some(buckets) = g.get("buckets").and_then(Value::as_array) else { continue };
+            for b in buckets {
+                if b.get("disabled").and_then(Value::as_bool) == Some(true) {
+                    continue;
+                }
+                let Some(used) = used_of(b) else { continue };
+                let hint = format!(
+                    "{} {} {}",
+                    b.get("window").and_then(Value::as_str).unwrap_or_default(),
+                    b.get("id").and_then(Value::as_str).unwrap_or_default(),
+                    b.get("name").and_then(Value::as_str).unwrap_or_default()
+                );
+                let len = len_of(&hint, Some(b));
+                let label = if primary {
+                    String::new()
+                } else {
+                    let sp = short_span(len);
+                    if sp.is_empty() { pool.clone() } else { format!("{pool} · {sp}") }
+                };
+                windows.push(Window { label, used, resets_at: reset_of(b), length: len });
+            }
+        }
+    } else if let Some(quota) = v.get("quota").and_then(Value::as_object) {
+        for (k, w) in quota {
+            if w.get("disabled").and_then(Value::as_bool) == Some(true) {
+                continue;
+            }
+            let Some(used) = used_of(w) else { continue };
+            let low = k.to_ascii_lowercase();
+            let primary = low.starts_with("gemini");
+            let len = len_of(&low, Some(w));
+            let label = if primary {
+                String::new()
+            } else {
+                let pool = if low.starts_with("3p") || low.contains("claude") || low.contains("gpt") {
+                    "Claude/GPT"
+                } else {
+                    k.as_str()
+                };
+                let sp = short_span(len);
+                if sp.is_empty() { pool.to_string() } else { format!("{pool} · {sp}") }
+            };
+            windows.push(Window { label, used, resets_at: reset_of(w), length: len });
+        }
+    }
+    if windows.is_empty() {
+        return None;
+    }
+    windows.sort_by_key(|w| (!w.label.is_empty(), w.length, w.label.clone()));
+    Some(Plan { id: "antigravity".into(), name: "Antigravity".into(), maker: "Antigravity".into(), windows, seen, spare: 0 })
+}
+
 /// Numbers somebody writes down for us: one account, a list of them, or `{"accounts": […]}`.
 /// `{"name": "…", "windows": [{"label": "…", "used": 42, "of": 100, "resets_at": …, "minutes": 10080}]}`
 pub fn own(json: &str, from: &str, seen: i64) -> Vec<Plan> {
     if let Some(p) = t3(json) {
+        return vec![p];
+    }
+    if let Some(p) = antigravity(json, seen) {
         return vec![p];
     }
     let Ok(v) = serde_json::from_str::<Value>(json) else { return vec![] };
@@ -323,5 +441,47 @@ mod tests {
     #[test]
     fn says_it_once() {
         assert_eq!([turn(89.0, 91.0), turn(91.0, 95.0), turn(95.0, 89.0), turn(95.0, 0.0), turn(0.0, 10.0)], [Some(Turn::NearlyOut), None, None, Some(Turn::Fresh), None]);
+    }
+    #[test]
+    fn reads_antigravity_usage_json() {
+        let s = r#"{"command":{"status":"success","data":{"groups":[
+            {"id":"gemini-models","description":"Gemini Models","buckets":[
+                {"id":"five-hour","window":"5h","remaining_fraction":0.8,"reset_time":"1970-01-02T00:00:00Z"},
+                {"id":"weekly","window":"7d","remaining_fraction":0.6,"reset_time":"1970-01-01T00:00:00Z"},
+                {"id":"off","window":"5h","remaining_fraction":0.0,"disabled":true}
+            ]},
+            {"id":"claude-gpt-models","description":"Claude and GPT models","buckets":[
+                {"id":"five-hour","window":"5h","remaining_fraction":0.5,"reset_in_seconds":600}
+            ]}
+        ]}}}"#;
+        let p = antigravity(s, 100).unwrap();
+        assert_eq!((p.id.as_str(), p.name.as_str(), p.maker.as_str(), p.seen), ("antigravity", "Antigravity", "Antigravity", 100));
+        assert_eq!(p.windows.len(), 3);
+        assert_eq!(p.windows[0].label, "");
+        assert!((p.windows[0].used - 20.0).abs() < 0.1);
+        assert_eq!((p.windows[0].resets_at, p.windows[0].length), (DAY, 18000));
+        assert_eq!(p.windows[1].label, "");
+        assert!((p.windows[1].used - 40.0).abs() < 0.1);
+        assert_eq!((p.windows[1].resets_at, p.windows[1].length), (0, 7 * DAY));
+        assert_eq!(p.windows[2].label, "Claude/GPT · 5h");
+        assert!((p.windows[2].used - 50.0).abs() < 0.1);
+        assert_eq!(p.windows[2].resets_at, 700);
+        assert!((p.main(Number::Fullest, 0).unwrap().used - 40.0).abs() < 0.1);
+    }
+    #[test]
+    fn reads_antigravity_statusline_json() {
+        let s = r#"{"product":"antigravity","quota":{
+            "gemini-weekly":{"remaining_fraction":0.9,"reset_time":"1970-01-03T00:00:00Z"},
+            "3p-5h":{"remaining_fraction":0.25,"reset_in_seconds":120},
+            "dead":{"remaining_fraction":0.0,"disabled":true}
+        }}"#;
+        let p = antigravity(s, 50).unwrap();
+        assert_eq!(p.windows.len(), 2);
+        assert_eq!(p.windows[0].label, "");
+        assert!((p.windows[0].used - 10.0).abs() < 0.1);
+        assert_eq!((p.windows[0].resets_at, p.windows[0].length), (2 * DAY, 7 * DAY));
+        assert_eq!(p.windows[1].label, "Claude/GPT · 5h");
+        assert!((p.windows[1].used - 75.0).abs() < 0.1);
+        assert_eq!(p.windows[1].resets_at, 170);
     }
 }

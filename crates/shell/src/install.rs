@@ -276,3 +276,21 @@ pub fn claude_line() {
     }
     println!("{out}");
 }
+
+/// Status line handler for Antigravity CLI (`agy`): saves quota snapshot and prints a compact summary.
+pub fn antigravity_line() {
+    let mut json = String::new();
+    let _ = std::io::stdin().read_to_string(&mut json);
+    let plan = smooth_core::usage::antigravity(&json, util::now());
+    if plan.is_some() {
+        let _ = write_atomic(&crate::jobs::antigravity_file(), json.as_bytes());
+    }
+    let v: serde_json::Value = serde_json::from_str(&json).unwrap_or_default();
+    let ai = smooth_core::config::Config::load(&crate::app::file("config.toml")).ai;
+    let left = if ai.count == smooth_core::config::Count::Left { " left" } else { "" };
+    let mut out = v.pointer("/model/display_name").and_then(|m| m.as_str()).unwrap_or("Antigravity").to_string();
+    for w in plan.iter().flat_map(|p| &p.windows).filter(|w| w.label.is_empty()).take(2) {
+        out += &format!(" · {} {:.0}%{left}", if w.length < 86400 { "5h" } else { "7d" }, ai.shown(w.used / 100.0) * 100.0);
+    }
+    println!("{out}");
+}
