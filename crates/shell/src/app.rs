@@ -593,7 +593,21 @@ impl App {
             }
             Tick::Unhover => {
                 if self.soft {
-                    self.close(false);
+                    let (px, py) = self.pointer();
+                    let in_bridge = self.hover.is_none()
+                        && self.shown.panel.as_ref().is_some_and(|p| {
+                            self.screen(p.monitor)
+                                .and_then(|s| s.pop_bridge(&self.st))
+                                .is_some_and(|r| r.contains(px as f32, py as f32))
+                        });
+                    if in_bridge {
+                        self.after(Tick::Unhover, 150);
+                    } else {
+                        self.close(false);
+                        if self.revealed.is_some() {
+                            self.after(Tick::Look, 40);
+                        }
+                    }
                 }
             }
             Tick::Reveal => {
@@ -1377,6 +1391,17 @@ impl App {
         }
         st.attention.retain(|h| owner.contains_key(h));
         (st.wins, st.owner, st.tasks) = (list, owner, tasks);
+        if let Some(id) = self.panel().and_then(|w| match w {
+            What::Windows(id) => Some(id.clone()),
+            _ => None,
+        }) {
+            if !self.st.owner.values().any(|o| o == &id) {
+                self.close(false);
+                if self.revealed.is_some() {
+                    self.after(Tick::Look, 60);
+                }
+            }
+        }
         self.activated();
         if let Some(p) = &self.passing {
             if let Some(h) = self.st.wins.iter().find(|w| !w.minimized && !p.known.contains(&w.hwnd)).map(|w| w.hwnd) {
@@ -1421,11 +1446,22 @@ impl App {
         }
         if let Some(m) = self.revealed {
             // Shown by the pointer at the edge; hidden again once the pointer is elsewhere.
-            let near = !self.game && !covered.contains(&m) && self.screens.iter().any(|s| s.m.id == m && self.near(s));
+            let (near, over_soft) = if !self.game && !covered.contains(&m) {
+                self.screens
+                    .iter()
+                    .find(|s| s.m.id == m)
+                    .map(|s| {
+                        let (in_soft, keeps_bar) = self.over_soft(s);
+                        (self.near(s) || keeps_bar, in_soft)
+                    })
+                    .unwrap_or((false, false))
+            } else {
+                (false, false)
+            };
             let busy = (self.shown.panel.is_some() && !self.soft) || self.shown.menu.is_some() || !matches!(self.grab, crate::input::Grab::None);
             if !near && !busy {
                 self.revealed = None;
-                if self.soft {
+                if self.soft && !over_soft {
                     self.close(false);
                 }
             } else {
@@ -1560,6 +1596,21 @@ impl App {
     }
     fn near(&self, s: &Overlay) -> bool {
         self.depth(s).is_some_and(|d| (d as f32) < 68.0 * s.scale)
+    }
+    /// Returns `(in_soft, keeps_bar)` for the soft panel on screen `s`, if any.
+    fn over_soft(&self, s: &Overlay) -> (bool, bool) {
+        if !self.soft {
+            return (false, false);
+        }
+        let Some(p) = self.shown.panel.as_ref().filter(|p| p.monitor == s.m.id) else {
+            return (false, false);
+        };
+        let Some((zone, same_edge)) = s.soft_zone(&self.st, p) else {
+            return (false, false);
+        };
+        let (x, y) = self.pointer();
+        let inside = zone.contains(x as f32, y as f32);
+        (inside, inside && same_edge)
     }
 
     fn power(&mut self) {
