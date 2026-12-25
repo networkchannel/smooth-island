@@ -124,10 +124,7 @@ impl App {
                     self.after(Tick::Look, 60);
                 }
             }
-            Act::CloseWindow(h) => {
-                wins::close(h);
-                self.after(Tick::Windows, 200);
-            }
+            Act::CloseWindow(h) => self.close_window(h),
 
             Act::Media(c) => {
                 if c == media::Cmd::Toggle {
@@ -260,6 +257,13 @@ impl App {
                 }
             }
 
+            Act::NightLight => {
+                if self.night_light.click(smooth_platform::night_light::active()).is_none() {
+                    self.say(tr("Night light"), tr("Not available"));
+                } else if !self.night_light.busy() {
+                    self.later(Tick::NightLight, 150);
+                }
+            }
             Act::Wifi(on) => {
                 self.st.net.wifi = Some(on);
                 let _ = self.to.net.send(net::Cmd::WifiPower(on));

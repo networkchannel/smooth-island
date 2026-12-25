@@ -36,7 +36,7 @@ fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
             let windows = st.windows_on(id, monitor).len();
             let open = windows > 0;
             let game = id.starts_with("steam:");
-            let mut v = vec![];
+            let mut v = vec![Some(Item { glyph: QUESTION, label: st.app_name(id), act: Act::None, bad: false }), None];
             if open && !game {
                 v.push(i(g::ADD, tr("New window"), Act::NewWindow(id.clone())));
             } else if !open {

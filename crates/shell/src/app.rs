@@ -67,6 +67,8 @@ pub enum Tick {
     Apps,
     Files,
     Towns,
+    NightLight,
+    NightLightRead,
     Rescan,
     Weather,
     Calendars,
@@ -161,6 +163,7 @@ pub struct App {
     pub shown: Shown,
     pub dirty: u32,
     timers: Vec<(Tick, Instant)>,
+    pub night_light: smooth_core::night_light::Switch,
     pub unsaved: Unsaved,
     lister: wins::Lister,
     walls: HashMap<isize, Rc<Bitmap>>,
@@ -277,6 +280,7 @@ impl App {
             shown: Shown::default(),
             dirty: topic::ALL,
             timers: vec![],
+            night_light: Default::default(),
             unsaved: Unsaved::default(),
             lister: wins::Lister::default(),
             walls: HashMap::new(),
@@ -457,7 +461,8 @@ impl App {
         for k in wanted {
             // Remember that it is on its way, or it would be asked for with every repaint.
             if self.st.icons.borrow_mut().insert(k.clone(), None).is_none() {
-                self.to.loader.load(k);
+                let window = self.st.tasks.iter().find(|t| t.id == k).and_then(|t| t.windows.first().copied());
+                self.to.loader.load(k, window);
             }
         }
         self.check_focus();
@@ -496,6 +501,9 @@ impl App {
         if let Some(left) = running {
             let ms = left.subsec_millis() as u64 + 2;
             self.after(Tick::Second, if ms > 990 || left.is_zero() { 1 } else { ms });
+        } else if self.st.cfg.general.clock_seconds && self.visible {
+            let ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_millis()) as u64;
+            self.after(Tick::Second, 1000 - ms + 15);
         } else if home && playing {
             self.after(Tick::Second, 1000);
         }
@@ -530,6 +538,10 @@ impl App {
                 self.after(Tick::Minute, (60 - self.st.now.rem_euclid(60)) as u64 * 1000 + 20);
             }
             Tick::Second => {
+                if self.st.cfg.general.clock_seconds {
+                    self.st.now = util::local_now();
+                    self.dirty |= topic::CLOCK;
+                }
                 if self.st.timer.as_ref().is_some_and(|t| t.paused.is_none() && t.left().is_zero()) {
                     self.timer_done();
                 }
@@ -666,6 +678,30 @@ impl App {
                 let q = self.st.draft(Field::Town).trim().to_string();
                 if q.chars().count() >= 2 {
                     jobs::towns(&self.link, &q);
+                }
+            }
+            Tick::NightLightRead => {
+                self.st.night_light = os::night_light::active();
+                self.dirty |= topic::VIEW;
+            }
+            Tick::NightLight => {
+                self.st.night_light = os::night_light::active();
+                self.dirty |= topic::VIEW;
+                let Some(on) = self.st.night_light else {
+                    self.night_light = Default::default();
+                    self.say(tr("Night light"), tr("Not available"));
+                    return;
+                };
+                if let Some(target) = self.night_light.next_write(on) {
+                    if os::night_light::set_active(target).is_some() {
+                        // Refresh the tile after the transition, then read again
+                        // before sending any queued clicks to CloudStore.
+                        self.after(Tick::NightLightRead, 350);
+                        self.after(Tick::NightLight, 2_000);
+                    } else {
+                        self.night_light = Default::default();
+                        self.say(tr("Night light"), tr("Not available"));
+                    }
                 }
             }
             Tick::Rescan => {
@@ -1267,6 +1303,7 @@ impl App {
     }
     pub fn start_over(&mut self) {
         (self.shown, self.hover, self.pointer, self.focus, self.switch_cursor) = (Shown::default(), None, None, None, None);
+        self.st.switch_hover = None;
         self.grab = crate::input::Grab::None;
         self.gfx.recover();
         if self.build().is_ok() {
@@ -1394,6 +1431,10 @@ impl App {
                 st.names.insert(id.clone(), util::file_stem(id));
                 jobs::describe(&self.link, id.clone());
             }
+        }
+        for t in smooth_core::tasks::opened(&st.tasks, &tasks).filter(|t| t.id.contains(":\\") && st.icons.borrow().contains_key(&t.id)) {
+            // Its picture was looked for while there was no window to ask.
+            self.to.loader.load(t.id.clone(), t.windows.first().copied());
         }
         if tasks != st.tasks || list != st.wins {
             self.dirty |= topic::APPS;
@@ -1700,6 +1741,7 @@ impl App {
         self.set_field(None);
         if fresh {
             self.switch_cursor = matches!(what, What::Switcher).then(|| self.pointer());
+            self.st.switch_hover = None;
         }
         if fresh || was {
             self.prepare(&what);
@@ -1750,6 +1792,7 @@ impl App {
             }
             What::Quick(q) => {
                 self.st.mode = power::mode();
+                self.st.night_light = os::night_light::active();
                 self.st.plans = power::plans();
                 let _ = self.to.light.send(power::Cmd::Refresh);
                 match q {
