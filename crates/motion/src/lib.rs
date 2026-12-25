@@ -173,13 +173,13 @@ impl Motion {
         self.spring(22.0, 0.82)
     }
     pub fn content_in(&self) -> Duration {
-        self.time(150.0)
+        self.time(160.0)
     }
     pub fn content_out(&self) -> Duration {
-        self.time(80.0)
+        self.time(95.0)
     }
     pub fn popover(&self) -> Duration {
-        self.time(140.0)
+        self.time(165.0)
     }
     /// Coming over the edge of the screen. `near` is 1 at the pointer and falls to 0 far from it:
     /// what is close swings the most, so the bar looks fullest where the pointer is.
@@ -226,17 +226,38 @@ impl Motion {
     pub fn feedback(&self) -> Option<Spring> {
         self.spring(32.0, 1.0)
     }
-    /// Official Apple Dynamic Island expansion spring (response ~0.38s, dampingFraction ~0.70).
+    /// Official Apple Dynamic Island expansion spring (response ~0.40s, dampingFraction ~0.72).
     pub fn island_expand(&self) -> Option<Spring> {
-        self.spring(16.5, 0.70)
+        self.spring(15.5, 0.72)
     }
     /// Asymmetric collapse spring: slightly stiffer and firmer so closing feels crisp.
     pub fn island_collapse(&self) -> Option<Spring> {
-        self.spring(20.5, 0.80)
+        self.spring(19.5, 0.86)
     }
     /// Fluid morphing spring between Dynamic Island states (Idle / Media / Timer / Volume / Toast).
     pub fn island_morph(&self) -> Option<Spring> {
-        self.spring(18.0, 0.72)
+        self.spring(17.0, 0.75)
+    }
+    /// Secondary squash-and-stretch impulse spring for Dynamic Island jelly feel.
+    pub fn island_jelly(&self, expand: bool) -> Option<Spring> {
+        self.spring(if expand { 20.0 } else { 22.0 }, if expand { 0.58 } else { 0.70 })
+    }
+    /// Taskbar island entrance spring.
+    pub fn bar_open(&self, near: f32) -> Option<Spring> {
+        self.spring(17.5 + 2.5 * near, 0.78 - 0.08 * near)
+    }
+    /// Taskbar island exit spring: smooth deceleration without bounce.
+    pub fn bar_close(&self) -> Option<Spring> {
+        self.spring(19.0, 0.96)
+    }
+    pub fn bar_fade_in(&self) -> Duration {
+        self.time(180.0)
+    }
+    pub fn bar_fade_out(&self) -> Duration {
+        self.time(210.0)
+    }
+    pub fn bar_wave(&self, far: f32) -> Duration {
+        self.time((far / 10.5).clamp(0.0, 85.0))
     }
 }
 
@@ -306,7 +327,17 @@ mod tests {
         let springy = Motion::default();
         let ov = springy.island_expand().unwrap().overshoot();
         assert!(ov > 0.03 && ov < 0.08, "unexpected overshoot {ov}");
+        assert!(springy.island_collapse().unwrap().overshoot() < ov);
+        assert!(springy.island_jelly(true).unwrap().overshoot() > springy.island_jelly(false).unwrap().overshoot());
+        assert!(springy.bar_open(1.0).unwrap().overshoot() > springy.bar_close().unwrap().overshoot());
         let calm = Motion { style: Style::Calm, ..Default::default() };
         assert_eq!(calm.island_expand().unwrap().overshoot(), 0.0);
+        assert_eq!(calm.island_collapse().unwrap().overshoot(), 0.0);
+        assert_eq!(calm.island_jelly(true).unwrap().overshoot(), 0.0);
+        assert_eq!(calm.bar_open(1.0).unwrap().overshoot(), 0.0);
+        assert_eq!(calm.bar_close().unwrap().overshoot(), 0.0);
+        let reduced = Motion { reduced: true, ..Default::default() };
+        assert!(reduced.bar_open(1.0).is_none() && reduced.bar_close().is_none() && reduced.island_jelly(true).is_none());
+        assert!(reduced.bar_fade_in().is_zero() && reduced.bar_fade_out().is_zero() && reduced.bar_wave(100.0).is_zero());
     }
 }

@@ -91,6 +91,7 @@ pub struct Shape {
 pub struct Glass {
     gfx: Rc<Gfx>,
     pub root: ContainerVisual,
+    stage: ContainerVisual,
     props: CompositionPropertySet,
     backdrop: SpriteVisual,
     tint: SpriteVisual,
@@ -136,6 +137,7 @@ impl Glass {
         geo.StartAnimation(h!("CornerRadius"), &radius)?;
 
         let root = c.CreateContainerVisual()?;
+        let stage = c.CreateContainerVisual()?;
         let shadow = c.CreateSpriteVisual()?;
         let body = c.CreateContainerVisual()?;
         body.SetSize(Vector2 { X: overlay.0, Y: overlay.1 })?;
@@ -160,15 +162,18 @@ impl Glass {
         shape.SetStrokeThickness(1.0)?;
         rim.Shapes()?.Append(&shape)?;
 
-        let kids = root.Children()?;
-        kids.InsertAtTop(&shadow)?;
-        kids.InsertAtTop(&body)?;
-        kids.InsertAtTop(&rim)?;
-        kids.InsertAtTop(&above)?;
+        let stage_kids = stage.Children()?;
+        stage_kids.InsertAtTop(&shadow)?;
+        stage_kids.InsertAtTop(&body)?;
+        stage_kids.InsertAtTop(&rim)?;
+        stage_kids.InsertAtTop(&above)?;
+        stage.StartAnimation(h!("CenterPoint"), &expr(h!("Vector3(g.px, g.py, 0)"))?)?;
+        root.Children()?.InsertAtTop(&stage)?;
         root.SetIsVisible(false)?;
         Ok(Glass {
             gfx: gfx.clone(),
             root,
+            stage,
             props,
             backdrop,
             tint,
@@ -357,7 +362,9 @@ impl Glass {
             return Ok(());
         }
         let r = self.target().rect;
-        self.root.SetCenterPoint(Vector3 { X: r.cx(), Y: r.cy(), Z: 0.0 })?;
+        let (_, ay) = self.anchor.get();
+        let cy = if ay == 0.0 { r.y + r.h * 0.25 } else { r.cy() };
+        self.root.SetCenterPoint(Vector3 { X: r.cx(), Y: cy, Z: 0.0 })?;
         scale(&self.root, None, if down { 0.955 } else { 1.0 }, on, Duration::ZERO)
     }
     /// Rise towards the pointer by `dy` pixels; 0 to lie down again.
@@ -368,18 +375,19 @@ impl Glass {
         go(&self.root, h!("Offset.Y"), None, dy, on, Duration::ZERO)
     }
     /// Anisotropic jelly squash-and-stretch impulse used by Apple's Dynamic Island morphing.
-    pub fn jelly(&self, on: Option<Spring>, expand: bool) -> Result<()> {
+    /// Runs on `stage` so it never fights hover/press/pop animations on `root`.
+    pub fn jelly(&self, on: Option<Spring>, expand: bool, strength: f32) -> Result<()> {
         let Some(s) = on else { return Ok(()) };
-        let r = self.target().rect;
-        self.root.SetCenterPoint(Vector3 { X: r.cx(), Y: r.cy(), Z: 0.0 })?;
-        let (sx, sy) = if expand { (1.045, 0.94) } else { (0.955, 1.04) };
-        go(&self.root, h!("Scale.X"), Some(sx), 1.0, Some(s), Duration::ZERO)?;
-        go(&self.root, h!("Scale.Y"), Some(sy), 1.0, Some(s), Duration::ZERO)
+        let (vx, vy) = if expand { (0.52 * strength, -0.34 * strength) } else { (-0.44 * strength, 0.28 * strength) };
+        impulse(&self.stage, h!("Scale.X"), 1.0, vx, Some(s))?;
+        impulse(&self.stage, h!("Scale.Y"), 1.0, vy, Some(s))
     }
     /// Subtle hover breathing scale for the Dynamic Island capsule.
     pub fn hover_scale(&self, factor: f32, on: Option<Spring>) -> Result<()> {
         let r = self.target().rect;
-        self.root.SetCenterPoint(Vector3 { X: r.cx(), Y: r.cy(), Z: 0.0 })?;
+        let (_, ay) = self.anchor.get();
+        let cy = if ay == 0.0 { r.y + r.h * 0.25 } else { r.cy() };
+        self.root.SetCenterPoint(Vector3 { X: r.cx(), Y: cy, Z: 0.0 })?;
         scale(&self.root, None, factor, on, Duration::ZERO)
     }
     /// The point that stays while the glass grows, for expressions about it.
@@ -392,14 +400,18 @@ impl Glass {
         self.anchor.get()
     }
     /// Fade and scale in from the point nearest its owner.
-    pub fn pop_in(&self, from: (f32, f32), time: Duration) -> Result<()> {
+    pub fn pop_in(&self, from: (f32, f32), time: Duration, spring: Option<Spring>) -> Result<()> {
         self.show()?;
         if time.is_zero() {
             return Ok(());
         }
         self.root.SetCenterPoint(Vector3 { X: from.0, Y: from.1, Z: 0.0 })?;
         fade(&self.root, Some(0.0), 1.0, time, Duration::ZERO)?;
-        zoom(&self.root, Some(0.93), 1.0, time)
+        if spring.is_some() {
+            scale(&self.root, Some(0.90), 1.0, spring, Duration::ZERO)
+        } else {
+            zoom(&self.root, Some(0.92), 1.0, time)
+        }
     }
     pub fn pop_out(&self, time: Duration) -> Result<()> {
         if time.is_zero() || !self.visible() {
@@ -407,8 +419,8 @@ impl Glass {
         }
         self.visible.set(false);
         self.fade_until.set(Some(Instant::now() + time));
-        fade(&self.root, None, 0.0, time, Duration::ZERO)?;
-        zoom(&self.root, None, 0.96, time)
+        fade_close(&self.root, None, 0.0, time, Duration::ZERO)?;
+        zoom(&self.root, None, 0.92, time)
     }
     /// On its way out, but still to be seen.
     pub fn leaving(&self) -> bool {
@@ -445,6 +457,14 @@ pub fn drive(c: &Compositor, props: &CompositionPropertySet, name: &HSTRING, a: 
 }
 
 pub fn fade(v: &impl Interface, from: Option<f32>, to: f32, time: Duration, delay: Duration) -> Result<()> {
+    fade_with(v, from, to, time, delay, ease)
+}
+
+pub fn fade_close(v: &impl Interface, from: Option<f32>, to: f32, time: Duration, delay: Duration) -> Result<()> {
+    fade_with(v, from, to, time, delay, ease_close)
+}
+
+fn fade_with(v: &impl Interface, from: Option<f32>, to: f32, time: Duration, delay: Duration, curve: fn(&Compositor) -> Result<CubicBezierEasingFunction>) -> Result<()> {
     let v: Visual = v.cast()?;
     if time.is_zero() {
         v.SetOpacity(to)?;
@@ -455,13 +475,28 @@ pub fn fade(v: &impl Interface, from: Option<f32>, to: f32, time: Duration, dela
     if let Some(f) = from {
         a.InsertKeyFrame(0.0, f)?;
     }
-    a.InsertKeyFrameWithEasingFunction(1.0, to, &ease(&c)?)?;
+    a.InsertKeyFrameWithEasingFunction(1.0, to, &curve(&c)?)?;
     a.SetDuration(span(time))?;
     if !delay.is_zero() {
         a.SetDelayTime(span(delay))?;
         a.SetDelayBehavior(AnimationDelayBehavior::SetInitialValueBeforeDelay)?;
     }
     v.StartAnimation(h!("Opacity"), &a)
+}
+
+/// Apply a velocity impulse on a spring without forcing an initial jump.
+pub fn impulse(o: &impl Interface, name: &HSTRING, to: f32, velocity: f32, on: Option<Spring>) -> Result<()> {
+    let o: CompositionObject = o.cast()?;
+    let c = o.Compositor()?;
+    let Some(s) = on else {
+        return put(&o, name, to);
+    };
+    let a = c.CreateSpringScalarAnimation()?;
+    a.SetDampingRatio(s.zeta)?;
+    a.SetPeriod(span(s.period()))?;
+    a.SetFinalValue(&single(to)?)?;
+    a.SetInitialVelocity(velocity)?;
+    o.StartAnimation(name, &a)
 }
 
 /// Both sides of a visual's size, each animated on its own: other movements touch only one of them.
@@ -520,4 +555,9 @@ pub fn scale(v: &impl Interface, from: Option<f32>, to: f32, on: Option<Spring>,
 /// Quick start, long soft landing.
 pub fn ease(c: &Compositor) -> Result<CubicBezierEasingFunction> {
     c.CreateCubicBezierEasingFunction(Vector2 { X: 0.16, Y: 1.0 }, Vector2 { X: 0.3, Y: 1.0 })
+}
+
+/// Progressive fade-out curve: stays crisp at the start, then melts away cleanly.
+pub fn ease_close(c: &Compositor) -> Result<CubicBezierEasingFunction> {
+    c.CreateCubicBezierEasingFunction(Vector2 { X: 0.4, Y: 0.0 }, Vector2 { X: 0.85, Y: 1.0 })
 }

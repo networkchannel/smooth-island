@@ -214,12 +214,13 @@ fn rows(l: &mut List, p: Page) {
             accent(l);
             l.field(tr("Typeface"), tr("Name of an installed font; empty for the system one"), Field::Font, "Segoe UI");
             l.section(tr("Motion"));
+            l.pick(tr("Animations"), tr("Smooth's own GPU springs and transitions"), picks!(cfg.look.animations, look.animations; tr("On") => Animations::On, tr("Automatic") => Animations::Auto, tr("Off") => Animations::Off));
             l.pick(tr("Character"), "", picks!(cfg.look.style, look.style; tr("Springy") => MotionStyle::Springy, tr("Calm") => MotionStyle::Calm));
             l.pick(tr("Speed"), "", picks!(cfg.look.speed, look.speed; tr("Relaxed") => MotionSpeed::Relaxed, tr("Normal") => MotionSpeed::Normal, tr("Snappy") => MotionSpeed::Snappy));
             l.toggle(tr("Scroll long titles"), "", cfg.look.marquee, |c| c.look.marquee ^= true);
             l.toggle(tr("Colour from the album cover"), "", cfg.look.album_colour, |c| c.look.album_colour ^= true);
             l.toggle(tr("Animated wallpaper"), tr("Subtle GPU motion and Liquid Glass orbs behind desktop icons"), cfg.look.animated_wallpaper, |c| c.look.animated_wallpaper ^= true);
-            if !st.look.animations {
+            if cfg.look.animations == Animations::Auto && !st.look.animations {
                 l.note(tr("Animation effects are switched off in Windows, so everything appears at once here too."));
             }
         }

@@ -11,7 +11,7 @@ use crate::win::{self, Call, Ev};
 use smooth_compose::{Bitmap, Gfx};
 use smooth_core::agents::{Agent, Phase};
 use smooth_core::color::{Color, Palette};
-use smooth_core::config::{Agents, Config, Edge, Glass, Hide, Island, Lang, MotionSpeed, MotionStyle, Seat, Theme};
+use smooth_core::config::{Agents, Animations, Config, Edge, Glass, Hide, Island, Lang, MotionSpeed, MotionStyle, Seat, Theme};
 use smooth_core::edit::TextBox;
 use smooth_core::i18n::tr;
 use smooth_core::release::{Memory, News, Version};
@@ -1141,7 +1141,11 @@ impl App {
                 MotionSpeed::Normal => Speed::Normal,
                 MotionSpeed::Snappy => Speed::Snappy,
             },
-            reduced: !sys.animations,
+            reduced: match cfg.look.animations {
+                Animations::On => false,
+                Animations::Off => true,
+                Animations::Auto => !sys.animations,
+            },
         };
         self.st.pal = Palette::new(dark, accent, cfg.look.tint);
     }

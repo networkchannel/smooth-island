@@ -341,6 +341,7 @@ impl Overlay {
                     let closes = !was_island && is_island;
                     let di_pill = st.cfg.bar.dynamic_island && *i == Island::Pill;
                     let morphed = di_pill && is_island && ((r.w - s.rect.w).abs() > 1.5 || (r.h - s.rect.h).abs() > 1.5);
+                    let grew = r.w > s.rect.w + 1.0 || r.h > s.rect.h + 1.0;
                     if di_pill && (opens || closes) {
                         let _ = s.glass.style(&self.island_style(st, *i, &what), &st.pal);
                     }
@@ -351,22 +352,24 @@ impl Overlay {
                         motion.island_expand()
                     } else if di_pill && closes {
                         motion.island_collapse()
+                    } else if morphed && grew {
+                        motion.island_expand()
                     } else if morphed {
-                        motion.island_morph()
+                        motion.island_collapse()
                     } else if panel.is_none() && r.w <= s.rect.w && r.h <= s.rect.h {
                         motion.retreat()
                     } else {
                         motion.panel()
                     };
-                    let grew_w = r.w >= s.rect.w;
                     s.update(&cx, &what, *r, dirty, spring)?;
                     if di_pill && !held && !unseen {
                         if opens {
-                            let _ = s.glass.jelly(motion.island_expand(), true);
+                            let _ = s.glass.hover_scale(1.0, motion.island_collapse());
+                            let _ = s.glass.jelly(motion.island_jelly(true), true, 1.0);
                         } else if closes {
-                            let _ = s.glass.jelly(motion.island_collapse(), false);
+                            let _ = s.glass.jelly(motion.island_jelly(false), false, 0.95);
                         } else if morphed {
-                            let _ = s.glass.jelly(motion.island_morph(), grew_w);
+                            let _ = s.glass.jelly(motion.island_jelly(grew), grew, 0.70);
                         }
                     }
                     if opens || held {
@@ -393,7 +396,7 @@ impl Overlay {
                         c.stow()?;
                         s.glass.show()?;
                     } else {
-                        s.glass.pop_in(px(*r, self.scale).center_point(), motion.popover())?;
+                        s.glass.pop_in(px(*r, self.scale).center_point(), motion.popover(), motion.panel())?;
                     }
                     self.carriers.push((*i, c));
                     self.bar.push((*i, s));
@@ -442,7 +445,7 @@ impl Overlay {
                         _ => (p.from.cx(), if bottom { r.bottom() } else { r.y }),
                     };
                     let time = if p.what == What::Switcher { motion.popover().mul_f32(0.6) } else { motion.popover() };
-                    s.glass.pop_in((at.0 * self.scale, at.1 * self.scale), time)?;
+                    s.glass.pop_in((at.0 * self.scale, at.1 * self.scale), time, motion.panel())?;
                     *slot = Some(s);
                 }
                 (Some(_), None) => {
@@ -685,28 +688,37 @@ impl Overlay {
         let list: Vec<_> = self.bar.iter().filter_map(|(i, s)| Some((*i, s, &self.carriers.iter().find(|c| c.0 == *i)?.1, which(*i)?))).collect();
         let (first, last) = list.iter().map(|l| far(l.1.rect)).fold((f32::MAX, 0.0f32), |a, f| (a.0.min(f), a.1.max(f)));
         let mut longest = Duration::ZERO;
+        let fade_out = motion.bar_fade_out();
         let _ = dy;
         for (i, s, c, on) in list {
-            let i_dy = if is_top(st, i) { -76.0 } else { 76.0 } * self.scale;
+            let di_pill = st.cfg.bar.dynamic_island && i == Island::Pill;
             let f = far(s.rect);
-            // Gathered under the pointer, from where they spread out.
-            let pull = if self.alone { 0.0 } else { ((x - s.rect.cx()) * 0.24).clamp(-150.0, 150.0) * self.scale };
-            let _ = if on {
-                let after = motion.wave(f - first);
-                if i == Island::Apps {
-                    let _ = s.page.emerge(&cx, x - s.rect.x, after);
+            let _ = if di_pill {
+                if on {
+                    c.enter(Away { x: 0.0, y: -44.0 * self.scale, scale: 0.45 }, motion.island_expand(), Duration::ZERO, motion.bar_fade_in())
+                } else {
+                    c.leave(Away { x: 0.0, y: -42.0 * self.scale, scale: 0.48 }, motion.island_collapse(), Duration::ZERO, fade_out)
                 }
-                // What grows from less swings further, so the place of the pointer stands out.
-                let near = (1.0 - f / 600.0).max(0.0);
-                c.enter(Away { x: pull, y: i_dy, scale: 0.66 - 0.36 * near }, motion.emerge(near), after, motion.content_out())
             } else {
-                // The furthest go first, the last one is where the pointer was.
-                let after = motion.wave((last - f) * 0.4);
-                longest = longest.max(after);
-                c.leave(Away { x: pull * 0.6, y: i_dy, scale: 0.72 }, motion.sink(), after, motion.popover())
+                let i_dy = if is_top(st, i) { -64.0 } else { 64.0 } * self.scale;
+                let i_dy_out = if is_top(st, i) { -72.0 } else { 72.0 } * self.scale;
+                if on {
+                    let pull = if self.alone { 0.0 } else { ((x - s.rect.cx()) * 0.14).clamp(-55.0, 55.0) * self.scale };
+                    let after = motion.bar_wave(f - first);
+                    if i == Island::Apps {
+                        let _ = s.page.emerge(&cx, x - s.rect.x, after);
+                    }
+                    let near = (1.0 - f / 600.0).max(0.0);
+                    c.enter(Away { x: pull, y: i_dy, scale: 0.86 }, motion.bar_open(near), after, motion.bar_fade_in())
+                } else {
+                    let pull = if self.alone { 0.0 } else { ((x - s.rect.cx()) * 0.08).clamp(-35.0, 35.0) * self.scale };
+                    let after = motion.bar_wave((last - f) * 0.45);
+                    longest = longest.max(after);
+                    c.leave(Away { x: pull, y: i_dy_out, scale: 0.88 }, motion.bar_close(), after, fade_out)
+                }
             };
         }
-        longest + motion.popover()
+        longest + fade_out
     }
 
     /// Step aside, or come back. `from`: where along the bar the pointer is, if it is on this screen.
@@ -723,7 +735,7 @@ impl Overlay {
         let time = self.carry(st, motion, from, |i| Some(side.shows(i)).filter(|on| *on != was.shows(i)));
         if side == Side::Gone {
             // Gone from the screen altogether, so the system can hand it to the video or the game.
-            self.hide_at = Some(Instant::now() + time + Duration::from_millis(60));
+            self.hide_at = Some(Instant::now() + time + if motion.reduced { Duration::ZERO } else { Duration::from_millis(90) });
             if !self.kept_off {
                 win::raise(self.input);
             }
@@ -760,11 +772,14 @@ impl Overlay {
     }
     /// An island rises to meet the pointer.
     pub fn lift(&self, st: &State, i: Island, up: bool, motion: Motion) {
-        let Some(s) = self.surface(Slot::Bar(i)).filter(|s| i != Island::Apps && (!up || matches!(s.what, What::Island(_)))) else { return };
+        let Some(s) = self.surface(Slot::Bar(i)).filter(|s| i != Island::Apps && matches!(s.what, What::Island(_))) else { return };
         let dy = if is_top(st, i) { 2.5 } else { -3.0 } * self.scale;
         let _ = s.glass.lift(if up && !motion.reduced { dy.round() } else { 0.0 }, motion.follow());
         if st.cfg.bar.dynamic_island && i == Island::Pill {
-            let _ = s.glass.hover_scale(if up && !motion.reduced { 1.032 } else { 1.0 }, motion.island_morph());
+            let _ = s.glass.hover_scale(
+                if up && !motion.reduced { 1.032 } else { 1.0 },
+                if up { motion.island_morph() } else { motion.island_collapse() },
+            );
         }
     }
     /// Would something of this size show here, with the pointer there on the desktop?

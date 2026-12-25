@@ -543,14 +543,14 @@ impl Page {
     }
     /// The pictures come out one after another, starting at the pointer. `x` is where that is on the page.
     pub fn emerge(&self, cx: &Cx, x: f32, after: Duration) -> Result<()> {
-        let down = if cx.st.cfg.bar.edge == Edge::Bottom { 30.0 } else { -30.0 } * cx.scale;
+        let down = if cx.st.cfg.bar.edge == Edge::Bottom { 18.0 } else { -18.0 } * cx.scale;
         for l in self.sprites.values().filter(|l| l.sprite.magnify) {
             let Some((_, p)) = &l.pic else { continue };
             let far = (l.sprite.r.cx() - x).abs();
-            let after = after + cx.motion.wave(far * 2.2);
-            let on = cx.motion.emerge((1.0 - far / 400.0).max(0.0));
+            let after = after + cx.motion.bar_wave(far * 0.9);
+            let on = cx.motion.bar_open((1.0 - far / 400.0).max(0.0));
             go(&p.visual, h!("Offset.Y"), on.map(|_| down), 0.0, on, after)?;
-            scale(&p.visual, on.map(|_| 0.3), 1.0, on, after)?;
+            scale(&p.visual, on.map(|_| 0.78), 1.0, on, after)?;
         }
         Ok(())
     }
@@ -739,9 +739,15 @@ impl Page {
         }
     }
 
-    fn leave(&self, time: Duration) -> Result<()> {
-        fade(&self.root, None, 0.0, time, Duration::ZERO)?;
-        fade(&self.above, None, 0.0, time, Duration::ZERO)
+    fn leave(&self, time: Duration, anchor: (f32, f32)) -> Result<()> {
+        for v in [&self.root, &self.above] {
+            fade(v, None, 0.0, time, Duration::ZERO)?;
+            if !time.is_zero() {
+                v.SetCenterPoint(Vector3 { X: self.size.w * anchor.0, Y: self.size.h * anchor.1, Z: 0.0 })?;
+                zoom(v, None, 0.91, time)?;
+            }
+        }
+        Ok(())
     }
     fn remove(&self, glass: &Glass) {
         let _ = glass.content.Children().and_then(|c| c.Remove(&self.root));
@@ -819,17 +825,18 @@ impl Surface {
             }
             next.paint(cx, &self.glass, what, r, false)?;
             let (out, into) = (cx.motion.content_out(), cx.motion.content_in());
+            let (ax, ay) = self.glass.anchor();
             if !into.is_zero() {
-                let (ax, ay) = self.glass.anchor();
+                let in_spring = spring.or(cx.motion.panel());
                 for v in [&next.root, &next.above] {
-                    fade(v, Some(0.0), 1.0, into, out.mul_f32(0.5))?;
+                    fade(v, Some(0.0), 1.0, into, out.mul_f32(0.42))?;
                     // It opens up together with the glass.
                     v.SetCenterPoint(Vector3 { X: next.size.w * ax, Y: next.size.h * ay, Z: 0.0 })?;
-                    zoom(v, Some(0.95), 1.0, into * 3)?;
+                    scale(v, Some(0.90), 1.0, in_spring, Duration::ZERO)?;
                 }
             }
             let was = std::mem::replace(&mut self.page, next);
-            was.leave(out)?;
+            was.leave(out, (ax, ay))?;
             self.old.push((was, Instant::now() + out));
         } else if sized || other || dirty & views::topics(what) != 0 {
             self.page.paint(cx, &self.glass, what, r, false)?;

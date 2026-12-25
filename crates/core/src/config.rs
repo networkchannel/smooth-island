@@ -44,6 +44,7 @@ choice!(Glass { Live, Wallpaper, Solid });
 choice!(Theme { Dark, Light, Auto });
 choice!(MotionStyle { Springy, Calm });
 choice!(MotionSpeed { Normal, Relaxed, Snappy });
+choice!(Animations { On, Auto, Off });
 choice!(Clock { Auto, H24, H12 });
 choice!(Units { Celsius, Fahrenheit });
 choice!(Lang { Auto, En, Fr, Pl });
@@ -152,6 +153,7 @@ pub struct Look {
     pub font: String,
     pub style: MotionStyle,
     pub speed: MotionSpeed,
+    pub animations: Animations,
     pub marquee: bool,
     pub album_colour: bool,
     pub animated_wallpaper: bool,
@@ -277,6 +279,7 @@ impl Default for Look {
             font: String::new(),
             style: MotionStyle::Springy,
             speed: MotionSpeed::Normal,
+            animations: Animations::On,
             marquee: true,
             album_colour: true,
             animated_wallpaper: false,

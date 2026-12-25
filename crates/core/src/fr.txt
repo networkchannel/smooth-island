@@ -504,3 +504,5 @@ Dynamic Island = Dynamic Island
 Floating capsule at the top center under the camera = Capsule flottante en haut au centre sous la caméra
 Animated wallpaper = Fond d'écran animé
 Subtle GPU motion and Liquid Glass orbs behind desktop icons = Mouvement GPU subtil et halos Liquid Glass derrière les icônes du Bureau
+Animations = Animations
+Smooth's own GPU springs and transitions = Ressorts et transitions GPU propres à Smooth
