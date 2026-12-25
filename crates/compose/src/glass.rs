@@ -240,7 +240,7 @@ impl Glass {
             }
             Backdrop::Wallpaper(b) => self.backdrop.SetBrush(b)?,
             Backdrop::Solid => self.backdrop.SetBrush(&c.CreateColorBrushWithColor(ui_color(p.solid))?)?,
-            Backdrop::Island => self.backdrop.SetBrush(&c.CreateColorBrushWithColor(ui_color(Color { r: 0.008, g: 0.009, b: 0.013, a: 0.995 }))?)?,
+            Backdrop::Island => self.backdrop.SetBrush(&c.CreateColorBrushWithColor(ui_color(Color { r: 0.006, g: 0.007, b: 0.011, a: 1.0 }))?)?,
         }
         if let Some(f) = &*self.frost.borrow() {
             let live = matches!(s.backdrop, Backdrop::Live);
@@ -287,7 +287,9 @@ impl Glass {
             rim.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(0.0, ui_color(p.rim))?)?;
             rim.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(1.0, ui_color(p.rim.alpha(p.rim.a * 0.3)))?)?;
         }
-        self.rim.Shapes()?.GetAt(0)?.cast::<CompositionSpriteShape>()?.SetStrokeBrush(&rim)?;
+        let rim_shape = self.rim.Shapes()?.GetAt(0)?.cast::<CompositionSpriteShape>()?;
+        rim_shape.SetStrokeThickness(if is_island { 0.75 } else { 1.0 })?;
+        rim_shape.SetStrokeBrush(&rim)?;
 
         self.shadow.SetBrush(&s.shadow)?;
         let r = s.shadow_reach;

@@ -465,6 +465,9 @@ impl App {
                     Button::Middle => match spot.act {
                         Act::App(id) => self.act(Act::NewWindow(id), at),
                         Act::Window(w) => self.act(Act::CloseWindow(w), at),
+                        _ if slot == Slot::Bar(Island::Pill) && self.st.cfg.bar.dynamic_island && self.st.track.is_some() => {
+                            self.act(Act::Media(smooth_platform::media::Cmd::Toggle), at)
+                        }
                         _ => {}
                     },
                 }

@@ -579,10 +579,7 @@ fn pill(f: &mut Flow, st: &State) {
                         ui.p.fill(rect(r.cx() - 12.0, vy - 0.9, 24.0, 1.8), 0.9, Color { r: 1.0, g: 1.0, b: 1.0, a: 0.22 });
                     }
                     if playing {
-                        for (i, bh) in [3.2f32, 5.2, 3.6].into_iter().enumerate() {
-                            let bx = r.x + 11.0 + i as f32 * 2.8;
-                            ui.p.fill(rect(bx, vy - bh / 2.0, 1.6, bh), 0.8, mc);
-                        }
+                        ui.out.wave = Some((rect(r.x + 10.0, vy - 3.2, 15.0, 6.4), mc));
                     } else if let Some(b) = bat_alert {
                         let col = if b.charging { c.good } else { c.warn };
                         ui.p.circle(r.x + 13.0, vy, 2.8, col.alpha(0.22));
@@ -617,8 +614,8 @@ fn pill(f: &mut Flow, st: &State) {
                                 ui.text(&format!("{}%", b.percent), rect(r.x + 19.0, r.y, 40.0, r.h), 11.0, 600, col);
                             } else {
                                 let sx = r.x + 15.0;
-                                ui.p.fill(rect(sx - 7.0, r.cy() - 2.5, 14.0, 5.0), 2.5, Color { r: 0.06, g: 0.07, b: 0.10, a: 0.92 });
-                                ui.p.circle(sx, r.cy(), 1.3, Color { r: 0.16, g: 0.24, b: 0.42, a: 0.42 });
+                                ui.p.fill(rect(sx - 7.0, r.cy() - 2.5, 14.0, 5.0), 2.5, Color { r: 0.032, g: 0.038, b: 0.055, a: 0.95 });
+                                ui.p.circle(sx, r.cy(), 1.3, Color { r: 0.14, g: 0.22, b: 0.40, a: 0.34 });
                             }
                             let mut dx = r.right() - 26.0;
                             if cam {
@@ -631,10 +628,10 @@ fn pill(f: &mut Flow, st: &State) {
                                 ui.p.circle(dx, r.cy(), 2.0, c.warn);
                             }
                             let lx = r.right() - 13.0;
-                            ui.p.circle(lx, r.cy(), 4.8, Color { r: 0.14, g: 0.16, b: 0.21, a: 0.88 });
-                            ui.p.circle(lx, r.cy(), 3.7, Color { r: 0.03, g: 0.04, b: 0.07, a: 1.0 });
-                            ui.p.circle(lx, r.cy(), 2.2, Color { r: 0.15, g: 0.28, b: 0.58, a: 0.48 });
-                            ui.p.circle(lx - 0.8, r.cy() - 0.8, 0.8, Color { r: 0.78, g: 0.90, b: 1.0, a: 0.58 });
+                            ui.p.circle(lx, r.cy(), 4.8, Color { r: 0.11, g: 0.12, b: 0.16, a: 0.78 });
+                            ui.p.circle(lx, r.cy(), 3.7, Color { r: 0.02, g: 0.03, b: 0.05, a: 1.0 });
+                            ui.p.circle(lx, r.cy(), 2.2, Color { r: 0.15, g: 0.28, b: 0.58, a: 0.36 });
+                            ui.p.circle(lx - 0.8, r.cy() - 0.8, 0.8, Color { r: 0.78, g: 0.90, b: 1.0, a: 0.44 });
                         });
                         return;
                     }
@@ -728,8 +725,8 @@ fn pill(f: &mut Flow, st: &State) {
                         ui.text(&format!("{}%", b.percent), rect(r.x + 24.0, r.y, 44.0, r.h), 11.5, 600, col);
                     } else {
                         let sx = r.x + 17.0;
-                        ui.p.fill(rect(sx - 9.0, r.cy() - 3.5, 18.0, 7.0), 3.5, Color { r: 0.06, g: 0.07, b: 0.10, a: 0.92 });
-                        ui.p.circle(sx, r.cy(), 1.8, Color { r: 0.16, g: 0.24, b: 0.42, a: 0.45 });
+                        ui.p.fill(rect(sx - 9.0, r.cy() - 3.5, 18.0, 7.0), 3.5, Color { r: 0.032, g: 0.038, b: 0.055, a: 0.95 });
+                        ui.p.circle(sx, r.cy(), 1.8, Color { r: 0.14, g: 0.22, b: 0.40, a: 0.36 });
                     }
                     // Privacy indicators (both mic & camera shown simultaneously if active)
                     let mut dx = r.right() - 34.0;
@@ -744,11 +741,11 @@ fn pill(f: &mut Flow, st: &State) {
                     }
                     // Multi-layer camera sensor lens (subtle titanium ring + sapphire iris + glint)
                     let lx = r.right() - 16.5;
-                    ui.p.circle(lx, r.cy(), 6.2, Color { r: 0.15, g: 0.17, b: 0.22, a: 0.88 });
-                    ui.p.circle(lx, r.cy(), 4.9, Color { r: 0.02, g: 0.03, b: 0.06, a: 1.0 });
-                    ui.p.circle(lx, r.cy(), 2.8, Color { r: 0.15, g: 0.28, b: 0.58, a: 0.50 });
-                    ui.p.circle(lx - 1.1, r.cy() - 1.1, 1.0, Color { r: 0.78, g: 0.90, b: 1.0, a: 0.62 });
-                    ui.p.circle(lx + 1.0, r.cy() + 1.0, 0.55, Color { r: 0.45, g: 0.65, b: 1.0, a: 0.36 });
+                    ui.p.circle(lx, r.cy(), 6.2, Color { r: 0.11, g: 0.12, b: 0.16, a: 0.78 });
+                    ui.p.circle(lx, r.cy(), 4.9, Color { r: 0.015, g: 0.02, b: 0.04, a: 1.0 });
+                    ui.p.circle(lx, r.cy(), 2.8, Color { r: 0.15, g: 0.28, b: 0.58, a: 0.36 });
+                    ui.p.circle(lx - 1.1, r.cy() - 1.1, 1.0, Color { r: 0.78, g: 0.90, b: 1.0, a: 0.48 });
+                    ui.p.circle(lx + 1.0, r.cy() + 1.0, 0.55, Color { r: 0.45, g: 0.65, b: 1.0, a: 0.28 });
                 });
                 return;
             }
@@ -807,8 +804,10 @@ fn pill(f: &mut Flow, st: &State) {
             let shown = w.clamp(60.0, 210.0);
             f.add(shown, |ui, r| {
                 let full = ui.p.measure(&t.title, 13.0, 600);
-                let top_y = (r.h - 32.0) / 2.0;
-                let (title, artist) = if t.artist.is_empty() { (r, None) } else { (rect(r.x, top_y, r.w, 17.0), Some(rect(r.x, top_y + 16.0, r.w, 15.0))) };
+                let has_prog = di && t.duration > 0.0;
+                let block_h = if has_prog { 35.0 } else { 32.0 };
+                let top_y = (r.h - block_h) / 2.0;
+                let (title, artist) = if t.artist.is_empty() { (rect(r.x, top_y, r.w, 18.0), None) } else { (rect(r.x, top_y, r.w, 17.0), Some(rect(r.x, top_y + 15.0, r.w, 15.0))) };
                 let style = Ui::style(13.0, 600, c.text, Align::Left);
                 if full > r.w && st.cfg.look.marquee && st.animations_on() {
                     ui.out.marquee = Some((title, t.title.clone(), style));
@@ -818,13 +817,31 @@ fn pill(f: &mut Flow, st: &State) {
                 if let Some(a) = artist {
                     ui.text(&t.artist, a, 11.5, 400, c.dim);
                 }
+                if has_prog {
+                    let frac = (t.now() / t.duration).clamp(0.0, 1.0) as f32;
+                    let pb = rect(r.x, top_y + block_h - 2.0, r.w, 2.0);
+                    ui.p.fill(pb, 1.0, c.track);
+                    ui.p.fill(rect(pb.x, pb.y, (pb.w * frac).max(2.0), pb.h), 1.0, mc);
+                }
             });
             if di {
                 f.gap(8.0);
+                if t.can_prev {
+                    f.add(22.0, |ui, r| {
+                        ui.icon_button(r.center(22.0, 22.0), g::PREV, tr("Previous"), Act::Media(smooth_platform::media::Cmd::Prev));
+                    });
+                    f.gap(2.0);
+                }
                 f.add(26.0, |ui, r| {
                     let (gl, l) = if t.playing { (g::PAUSE, tr("Pause")) } else { (g::PLAY, tr("Play")) };
                     ui.icon_button(r.center(26.0, 26.0), gl, l, Act::Media(smooth_platform::media::Cmd::Toggle));
                 });
+                if t.can_next {
+                    f.gap(2.0);
+                    f.add(22.0, |ui, r| {
+                        ui.icon_button(r.center(22.0, 22.0), g::NEXT, tr("Next"), Act::Media(smooth_platform::media::Cmd::Next));
+                    });
+                }
                 f.gap(6.0);
             } else {
                 f.gap(14.0);
@@ -921,8 +938,15 @@ fn pill(f: &mut Flow, st: &State) {
         }
         Pill::Volume => {
             let v = if st.sound.muted { 0.0 } else { st.sound.volume };
+            let bar_col = if st.sound.muted {
+                c.bad
+            } else if v > 0.85 {
+                c.warn
+            } else {
+                c.accent
+            };
             f.gap(16.0);
-            f.icon(volume_glyph(st), 16.0, c.text);
+            f.icon(volume_glyph(st), 16.0, if st.sound.muted { c.bad } else { c.text });
             f.gap(12.0);
             f.add(130.0, |ui, r| {
                 let b = rect(r.x, r.cy() - 2.5, r.w, 5.0);
@@ -930,9 +954,9 @@ fn pill(f: &mut Flow, st: &State) {
                 if v > 0.0 {
                     let fw = (b.w * v).max(5.0);
                     if di {
-                        ui.p.fill(rect(b.x - 1.0, b.y - 1.0, fw + 2.0, b.h + 2.0), 3.5, c.accent.alpha(0.24));
+                        ui.p.fill(rect(b.x - 1.0, b.y - 1.0, fw + 2.0, b.h + 2.0), 3.5, bar_col.alpha(0.24));
                     }
-                    ui.p.fill(rect(b.x, b.y, fw, b.h), 2.5, c.accent);
+                    ui.p.fill(rect(b.x, b.y, fw, b.h), 2.5, bar_col);
                 }
             });
             f.gap(12.0);
