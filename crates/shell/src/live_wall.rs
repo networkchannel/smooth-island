@@ -18,6 +18,8 @@ use windows_numerics::{Vector2, Vector3};
 
 pub struct LiveWall {
     hwnd: isize,
+    parent: isize,
+    defview: isize,
     root: ContainerVisual,
     _target: DesktopWindowTarget,
     _layers: Vec<Layer>,
@@ -223,15 +225,27 @@ impl LiveWall {
             root.Children()?.InsertAtTop(&vig)?;
             layers.push(vig_layer);
 
-            // Attach strictly behind desktop icons (SHELLDLL_DefView)
+            // Attach strictly behind desktop icons (SHELLDLL_DefView) as a real WS_CHILD.
+            // Keeping WS_POPUP lets Windows raise it above SHELLDLL_DefView on ShowWindow, hiding desktop icons.
             unsafe {
                 let _ = SetParent(hwnd, Some(parent));
-                let _ = SetWindowPos(hwnd, Some(defview), 0, 0, vw, vh, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+                let cur = GetWindowLongW(hwnd, GWL_STYLE) as u32;
+                let next = (cur & !WS_POPUP.0) | WS_CHILD.0 | WS_CLIPSIBLINGS.0;
+                let _ = SetWindowLongW(hwnd, GWL_STYLE, next as i32);
+                let _ = SetWindowPos(hwnd, Some(defview), 0, 0, vw, vh, SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_FRAMECHANGED);
             }
             Ok((root, target, layers))
         })();
         match setup {
-            Ok((root, target, layers)) => Ok(Self { hwnd: hwnd.0 as isize, root, _target: target, _layers: layers, paused: false }),
+            Ok((root, target, layers)) => Ok(Self {
+                hwnd: hwnd.0 as isize,
+                parent: parent.0 as isize,
+                defview: defview.0 as isize,
+                root,
+                _target: target,
+                _layers: layers,
+                paused: false,
+            }),
             Err(e) => {
                 unsafe {
                     let _ = DestroyWindow(hwnd);
@@ -241,14 +255,61 @@ impl LiveWall {
         }
     }
 
+    fn ensure_behind(&mut self, show: bool) {
+        let hwnd = HWND(self.hwnd as _);
+        unsafe {
+            let mut parent = HWND(self.parent as _);
+            let mut defview = HWND(self.defview as _);
+            if !IsWindow(Some(parent)).as_bool() || !IsWindow(Some(defview)).as_bool() {
+                if let Some((p, d)) = desktop_anchor() {
+                    parent = p;
+                    defview = d;
+                    self.parent = p.0 as isize;
+                    self.defview = d.0 as isize;
+                    let _ = SetParent(hwnd, Some(parent));
+                } else {
+                    return;
+                }
+            }
+            let cur = GetWindowLongW(hwnd, GWL_STYLE) as u32;
+            let want = (cur & !WS_POPUP.0) | WS_CHILD.0 | WS_CLIPSIBLINGS.0;
+            if cur != want {
+                let _ = SetWindowLongW(hwnd, GWL_STYLE, want as i32);
+            }
+            let need_z = show || GetWindow(parent, GW_CHILD).ok() == Some(hwnd);
+            if need_z {
+                let mut flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+                if show {
+                    flags |= SWP_SHOWWINDOW;
+                }
+                let _ = SetWindowPos(hwnd, Some(defview), 0, 0, 0, 0, flags);
+            }
+        }
+    }
+
     pub fn set_paused(&mut self, paused: bool) {
         if self.paused == paused {
+            if !paused {
+                self.ensure_behind(false);
+            }
             return;
         }
         self.paused = paused;
         let _ = self.root.SetIsVisible(!paused);
-        unsafe {
-            let _ = ShowWindow(HWND(self.hwnd as _), if paused { SW_HIDE } else { SW_SHOWNOACTIVATE });
+        if paused {
+            unsafe {
+                let _ = SetWindowPos(
+                    HWND(self.hwnd as _),
+                    None,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOZORDER | SWP_HIDEWINDOW,
+                );
+            }
+        } else {
+            self.ensure_behind(true);
         }
     }
 }
