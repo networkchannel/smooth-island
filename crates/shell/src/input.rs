@@ -251,8 +251,8 @@ impl App {
                     self.cancel(Tick::IslandUnpeek);
                     if self.st.cfg.bar.dynamic_island && self.st.cfg.bar.adaptive_island && !self.st.island_peek {
                         let delay = match self.st.island_mode {
-                            IslandMode::Tucked => 130,
-                            IslandMode::Compact => 90,
+                            IslandMode::Tucked => 100,
+                            IslandMode::Compact => 80,
                             IslandMode::Full => 0,
                         };
                         if delay > 0 {

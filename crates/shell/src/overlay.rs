@@ -135,6 +135,7 @@ pub struct Overlay {
     panels: ContainerVisual,
     touch: Touch,
     style: GlassStyle,
+    island: GlassStyle,
     wall: Option<Layer>,
     thumbs: Thumbs,
     thumbs_at: Option<Instant>,
@@ -200,6 +201,7 @@ impl Overlay {
             panels,
             touch,
             style: GlassStyle::new(gfx, Backdrop::Solid, scale, Self::shadow(st))?,
+            island: GlassStyle::island(gfx, scale, Self::shadow(st))?,
             wall: None,
             thumbs: Thumbs::new(show),
             thumbs_at: None,
@@ -241,12 +243,11 @@ impl Overlay {
 
     /// Glass made of a blurred picture of the wallpaper; `None` for live blur or a plain colour.
     fn island_style(&self, st: &State, i: Island, what: &What) -> GlassStyle {
-        let backdrop = if st.cfg.bar.dynamic_island && i == Island::Pill && matches!(what, What::Island(Island::Pill)) {
-            Backdrop::Island
+        if st.cfg.bar.dynamic_island && i == Island::Pill && matches!(what, What::Island(Island::Pill)) {
+            self.island.clone()
         } else {
-            self.style.backdrop.clone()
-        };
-        GlassStyle { backdrop, shadow: self.style.shadow.clone(), shadow_reach: self.style.shadow_reach }
+            self.style.clone()
+        }
     }
     pub fn restyle(&mut self, st: &State, motion: Motion, solid: bool, wall: Option<&Rc<Bitmap>>) -> Result<()> {
         let backdrop = match wall {
@@ -261,18 +262,18 @@ impl Overlay {
             }
             None => Backdrop::Live,
         };
-        self.style = GlassStyle::new(&self.gfx, backdrop, self.scale, Self::shadow(st))?;
+        let strength = Self::shadow(st);
+        self.style = GlassStyle::new(&self.gfx, backdrop, self.scale, strength)?;
+        self.island = GlassStyle::island(&self.gfx, self.scale, strength)?;
         let cx = Cx { gfx: &self.gfx, st, motion, ctx: self.ctx, scale: self.scale };
-        let style_ref = &self.style;
         let di = st.cfg.bar.dynamic_island;
         for (i, s) in &mut self.bar {
-            let backdrop = if di && *i == Island::Pill && matches!(s.what, What::Island(Island::Pill)) {
-                Backdrop::Island
+            let st_i = if di && *i == Island::Pill && matches!(s.what, What::Island(Island::Pill)) {
+                &self.island
             } else {
-                style_ref.backdrop.clone()
+                &self.style
             };
-            let st_i = GlassStyle { backdrop, shadow: style_ref.shadow.clone(), shadow_reach: style_ref.shadow_reach };
-            s.redo(&cx, &st_i)?;
+            s.redo(&cx, st_i)?;
         }
         for s in [&mut self.pop, &mut self.sheet, &mut self.menu, &mut self.tip, &mut self.cargo].into_iter().flatten() {
             s.redo(&cx, &self.style)?;
@@ -752,7 +753,7 @@ impl Overlay {
         let di_pill = st.cfg.bar.dynamic_island && i == Island::Pill;
         let tucked = di_pill && st.island_visual() == IslandMode::Tucked;
         let dy = if tucked {
-            1.0
+            1.5
         } else if di_pill {
             2.5
         } else if is_top(st, i) {
@@ -762,7 +763,7 @@ impl Overlay {
         } * self.scale;
         let _ = s.glass.lift(if up && !motion.reduced { dy.round() } else { 0.0 }, if di_pill { motion.follow() } else { motion.feedback() });
         if di_pill {
-            let factor = if tucked { 1.06 } else { 1.032 };
+            let factor = if tucked { 1.0 } else { 1.022 };
             let _ = s.glass.hover_scale(
                 if up && !motion.reduced { factor } else { 1.0 },
                 if up { motion.island_morph() } else { motion.island_collapse() },

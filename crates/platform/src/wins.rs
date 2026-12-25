@@ -446,7 +446,6 @@ pub fn classify_top_app(exe: &str, class: &str) -> TopKind {
             | "code - insiders"
             | "cursor"
             | "windsurf"
-            | "antigravity"
             | "zed"
             | "idea64"
             | "pycharm64"
@@ -479,7 +478,6 @@ pub fn classify_top_app(exe: &str, class: &str) -> TopKind {
             | "afterfx"
             | "resolve"
             | "blender"
-            | "notion"
             | "obsidian"
             | "slack"
             | "teams"
@@ -715,5 +713,6 @@ mod tests {
         assert_eq!(classify_top_app(r"C:\Windows\System32\WindowsTerminal.exe", "CASCADIA_HOSTING_WINDOW_CLASS"), TopKind::TopChrome);
         assert_eq!(classify_top_app(r"C:\Windows\System32\notepad.exe", "Notepad"), TopKind::Titlebar);
         assert_eq!(classify_top_app(r"C:\Program Files\Discord\Discord.exe", "Chrome_WidgetWin_1"), TopKind::Titlebar);
+        assert_eq!(classify_top_app(r"C:\Users\dev\AppData\Local\Programs\Antigravity\Antigravity.exe", "Chrome_WidgetWin_1"), TopKind::Titlebar);
     }
 }

@@ -39,6 +39,7 @@ pub enum Backdrop {
     Island,
 }
 
+#[derive(Clone)]
 pub struct GlassStyle {
     pub backdrop: Backdrop,
     pub shadow: CompositionNineGridBrush,
@@ -58,6 +59,20 @@ impl GlassStyle {
         nine.SetInsets(inset)?;
         nine.SetSource(layer.brush())?;
         Ok(GlassStyle { backdrop, shadow: nine, shadow_reach: reach })
+    }
+    /// Tight, subtle ambient shadow dedicated to the OLED Dynamic Island capsule.
+    pub fn island(gfx: &Rc<Gfx>, scale: f32, strength: f32) -> Result<GlassStyle> {
+        let (reach, corner) = ((12.0 * scale).round(), (8.0 * scale).round());
+        let inset = reach + corner;
+        let n = (inset * 2.0) as u32 + 2;
+        let px = shadow_pixels(n, reach, corner, (strength * 0.45).clamp(0.25, 0.48));
+        let layer = gfx.layer()?;
+        layer.paint(n as f32, n as f32, 1.0, |p| p.raw(n, n, &px))?;
+        layer.stretch()?;
+        let nine = gfx.compositor.CreateNineGridBrush()?;
+        nine.SetInsets(inset)?;
+        nine.SetSource(layer.brush())?;
+        Ok(GlassStyle { backdrop: Backdrop::Island, shadow: nine, shadow_reach: reach })
     }
 }
 
@@ -225,7 +240,7 @@ impl Glass {
             }
             Backdrop::Wallpaper(b) => self.backdrop.SetBrush(b)?,
             Backdrop::Solid => self.backdrop.SetBrush(&c.CreateColorBrushWithColor(ui_color(p.solid))?)?,
-            Backdrop::Island => self.backdrop.SetBrush(&c.CreateColorBrushWithColor(ui_color(Color { r: 0.012, g: 0.014, b: 0.022, a: 0.992 }))?)?,
+            Backdrop::Island => self.backdrop.SetBrush(&c.CreateColorBrushWithColor(ui_color(Color { r: 0.008, g: 0.009, b: 0.013, a: 0.995 }))?)?,
         }
         if let Some(f) = &*self.frost.borrow() {
             let live = matches!(s.backdrop, Backdrop::Live);
@@ -251,10 +266,10 @@ impl Glass {
         let tint = c.CreateLinearGradientBrush()?;
         tint.SetStartPoint(Vector2 { X: 0.0, Y: 0.0 })?;
         tint.SetEndPoint(Vector2 { X: 0.0, Y: 1.0 })?;
-        if matches!(s.backdrop, Backdrop::Island) {
-            tint.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(0.0, ui_color(Color { r: 1.0, g: 1.0, b: 1.0, a: 0.065 }))?)?;
-            tint.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(0.45, ui_color(Color { r: 1.0, g: 1.0, b: 1.0, a: 0.0 }))?)?;
-            tint.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(1.0, ui_color(Color { r: 1.0, g: 1.0, b: 1.0, a: 0.015 }))?)?;
+        let is_island = matches!(s.backdrop, Backdrop::Island);
+        if is_island {
+            tint.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(0.0, ui_color(Color { r: 1.0, g: 1.0, b: 1.0, a: 0.032 }))?)?;
+            tint.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(0.42, ui_color(Color { r: 1.0, g: 1.0, b: 1.0, a: 0.0 }))?)?;
         } else {
             tint.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(0.0, ui_color(p.tint.0))?)?;
             tint.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(1.0, ui_color(p.tint.1))?)?;
@@ -264,10 +279,10 @@ impl Glass {
         let rim = c.CreateLinearGradientBrush()?;
         rim.SetStartPoint(Vector2 { X: 0.0, Y: 0.0 })?;
         rim.SetEndPoint(Vector2 { X: 0.0, Y: 1.0 })?;
-        if matches!(s.backdrop, Backdrop::Island) {
-            rim.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(0.0, ui_color(Color { r: 1.0, g: 1.0, b: 1.0, a: 0.24 }))?)?;
-            rim.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(0.45, ui_color(Color { r: 1.0, g: 1.0, b: 1.0, a: 0.11 }))?)?;
-            rim.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(1.0, ui_color(Color { r: 1.0, g: 1.0, b: 1.0, a: 0.06 }))?)?;
+        if is_island {
+            rim.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(0.0, ui_color(Color { r: 1.0, g: 1.0, b: 1.0, a: 0.15 }))?)?;
+            rim.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(0.50, ui_color(Color { r: 1.0, g: 1.0, b: 1.0, a: 0.075 }))?)?;
+            rim.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(1.0, ui_color(Color { r: 1.0, g: 1.0, b: 1.0, a: 0.035 }))?)?;
         } else {
             rim.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(0.0, ui_color(p.rim))?)?;
             rim.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(1.0, ui_color(p.rim.alpha(p.rim.a * 0.3)))?)?;
@@ -276,8 +291,21 @@ impl Glass {
 
         self.shadow.SetBrush(&s.shadow)?;
         let r = s.shadow_reach;
-        self.shadow.StartAnimation(h!("Offset"), &expr(&HSTRING::from(format!("Vector3(g.px - g.w * g.ax - {r}, g.py - g.h * g.ay - {r} + {}, 0)", (r * 0.18).round())))?)?;
-        self.shadow.StartAnimation(h!("Size"), &expr(&HSTRING::from(format!("Vector2(g.w + {}, g.h + {})", r * 2.0, r * 2.0)))?)
+        let y_off = if is_island { (r * 0.25).round() } else { (r * 0.18).round() };
+        self.shadow.StartAnimation(h!("Offset"), &expr(&HSTRING::from(format!("Vector3(g.px - g.w * g.ax - {r}, g.py - g.h * g.ay - {r} + {y_off}, 0)")))?)?;
+        self.shadow.StartAnimation(h!("Size"), &expr(&HSTRING::from(format!("Vector2(g.w + {}, g.h + {})", r * 2.0, r * 2.0)))?)?;
+        if is_island {
+            let rim_op = expr(&HSTRING::from(format!("Clamp((g.h - {}) / {}, 0.42, 1.0)", r * 1.1, r * 1.4)))?;
+            self.rim.StartAnimation(h!("Opacity"), &rim_op)?;
+            let sh_op = expr(&HSTRING::from(format!("Clamp((g.h - {}) / {}, 0.0, 0.85)", r * 1.35, r * 1.5)))?;
+            self.shadow.StartAnimation(h!("Opacity"), &sh_op)?;
+        } else {
+            self.rim.StopAnimation(h!("Opacity"))?;
+            self.rim.SetOpacity(1.0)?;
+            self.shadow.StopAnimation(h!("Opacity"))?;
+            self.shadow.SetOpacity(1.0)?;
+        }
+        Ok(())
     }
 
     pub fn resize_overlay(&self, w: f32, h: f32) -> Result<()> {

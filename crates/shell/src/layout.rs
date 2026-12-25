@@ -31,8 +31,8 @@ pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f
             } else {
                 match st.island_visual() {
                     crate::state::IslandMode::Full => 6.0,
-                    crate::state::IslandMode::Compact => 3.0,
-                    crate::state::IslandMode::Tucked => 0.0,
+                    crate::state::IslandMode::Compact => 4.0,
+                    crate::state::IslandMode::Tucked => -6.0,
                 }
             };
             rect(((ctx.w - pw) / 2.0).round(), py, pw, ph)
@@ -252,11 +252,11 @@ mod tests {
         assert!(apps.bottom() > 1060.0);
         st.island_mode = crate::state::IslandMode::Compact;
         let compact = islands(&st, &sh, &mut ctx, None).into_iter().find(|x| x.0 == Island::Pill).unwrap().1;
-        assert_eq!(compact.y, 3.0);
+        assert_eq!(compact.y, 4.0);
         assert_eq!(compact.h, 26.0);
         st.island_mode = crate::state::IslandMode::Tucked;
         let tucked = islands(&st, &sh, &mut ctx, None).into_iter().find(|x| x.0 == Island::Pill).unwrap().1;
-        assert_eq!(tucked.y, 0.0);
-        assert_eq!(tucked.h, 7.0);
+        assert_eq!(tucked.y, -6.0);
+        assert_eq!(tucked.h, 16.0);
     }
 }
