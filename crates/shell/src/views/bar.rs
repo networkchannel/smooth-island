@@ -5,7 +5,7 @@ use smooth_compose::painter::Shared;
 use smooth_compose::Align;
 use smooth_core::agents::Phase;
 use smooth_core::color::{Color, Palette};
-use smooth_core::config::{Ai, Count, Detail, Island};
+use smooth_core::config::{Ai, Count, Detail, DiskShows, Island};
 use smooth_core::date::{countdown, minutes, span, Date};
 use smooth_core::feeds::Sky;
 use smooth_core::i18n::{plural, tr, weekday_short};
@@ -14,8 +14,6 @@ use smooth_core::{rect, Rect};
 pub const H: f32 = 40.0;
 pub const PILL_H: f32 = 46.0;
 pub const SLOT: f32 = 42.0;
-const ICON: f32 = 26.0;
-
 pub fn bar_h(st: &State) -> f32 {
     if st.cfg.bar.dynamic_island { 48.0 } else { H }
 }
@@ -23,7 +21,7 @@ pub fn slot_w(st: &State) -> f32 {
     if st.cfg.bar.dynamic_island { 48.0 } else { SLOT }
 }
 fn icon_sz(st: &State) -> f32 {
-    if st.cfg.bar.dynamic_island { 30.0 } else { ICON }
+    if st.cfg.bar.dynamic_island { (st.cfg.bar.icon_size + 4.0).clamp(20.0, 34.0) } else { st.cfg.bar.icon_size }
 }
 /// The sprite of the mark, among those of the apps.
 const START: &str = "start:";
@@ -116,7 +114,10 @@ fn detail(st: &State, i: Island) -> String {
             if s.disks.is_empty() {
                 String::new()
             } else {
-                format!("{} {}", bytes(disk_totals(st).0), tr("free"))
+                match st.cfg.bar.disk {
+                    DiskShows::Free => format!("{} {}", bytes(disk_totals(st).0), tr("free")),
+                    DiskShows::Activity => s.disks.first().map_or(String::new(), |d| format!("{}: {} {}", d.letter, percent(d.busy), tr("active"))),
+                }
             }
         }
         Island::Network => format!("{} {}, {} {}", tr("Download"), speed(s.down), tr("Upload"), speed(s.up)),
@@ -163,7 +164,7 @@ fn whole(st: &State, i: Island) -> Option<(String, Act)> {
         Island::Github => w("GitHub"),
         Island::ScreenTime => w("Screen time"),
         Island::Wallpaper => w("Wallpaper"),
-        Island::Status | Island::Apps => None,
+        Island::Status | Island::Apps | Island::Tray => None,
     }
 }
 
@@ -280,12 +281,38 @@ pub fn battery_glyph(b: &smooth_platform::power::Battery) -> char {
     }
 }
 
+fn pinned_tray(st: &State) -> impl Iterator<Item = usize> + '_ {
+    st.cfg.bar.tray_pins.iter().filter_map(|key| st.tray.iter().position(|t| t.available() && t.pin_key == *key))
+}
+
+fn tray(f: &mut Flow, st: &State, ctx: Ctx) {
+    let pins: Vec<_> = pinned_tray(st).collect();
+    if pins.is_empty() {
+        return;
+    }
+    let slots = ((ctx.w * 0.18 / 32.0) as usize).max(2);
+    let visible = if pins.len() > slots { slots - 1 } else { pins.len() };
+    f.gap(5.0);
+    for &i in &pins[..visible] {
+        f.add(32.0, |ui, r| super::quick::tray_icon(ui, i, r.center(32.0, 32.0)));
+    }
+    if visible < pins.len() {
+        f.add(36.0, |ui, r| {
+            let q = r.center(36.0, 32.0);
+            ui.center(&format!("+{}", pins.len() - visible), q, 12.0, 600, ui.c.dim);
+            ui.spot(q, tr("In the background"), 11.0, Act::Open(What::Quick(Quick::Main)));
+        });
+    }
+    f.gap(5.0);
+}
+
 fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
     let c = f.c;
     let day = Date::of(st.now);
     match i {
         Island::Pill => return pill(f, st),
         Island::Apps => return apps(f, st, ctx),
+        Island::Tray => return tray(f, st, ctx),
         Island::Status => {
             f.gap(6.0);
             let chunk = |f: &mut Flow, label: &str, detail: String, act: Act, draw: &mut dyn FnMut(&mut Flow)| {
@@ -367,13 +394,23 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
             });
         }
         Island::Disk => {
-            let (free, total) = disk_totals(st);
-            let v = if total > 0 { 1.0 - free as f32 / total as f32 } else { 0.0 };
-            gauge_colored(f, v, g::DISK, di, disk_color(&c, free, total));
-            f.gap(8.0);
-            f.text(&bytes(free), if di { 14.5 } else { 13.0 }, 600, c.text);
-            f.gap(5.0);
-            f.text(tr("free"), if di { 13.5 } else { 12.5 }, 400, c.dim);
+            match st.cfg.bar.disk {
+                DiskShows::Free => {
+                    let (free, total) = disk_totals(st);
+                    let v = if total > 0 { 1.0 - free as f32 / total as f32 } else { 0.0 };
+                    gauge_colored(f, v, g::DISK, di, disk_color(&c, free, total));
+                    f.gap(8.0);
+                    f.text(&bytes(free), if di { 14.5 } else { 13.0 }, 600, c.text);
+                    f.gap(5.0);
+                    f.text(tr("free"), if di { 13.5 } else { 12.5 }, 400, c.dim);
+                }
+                DiskShows::Activity => {
+                    let d = st.stats.disks.first().cloned().unwrap_or_default();
+                    gauge(f, d.busy, g::DISK, di);
+                    f.gap(8.0);
+                    f.sized(&percent(d.busy), "88%", if di { 14.5 } else { 13.0 }, 600, c.text);
+                }
+            }
         }
         Island::Network => {
             for (glyph, v) in [('↓', st.stats.down), ('↑', st.stats.up)] {
@@ -480,8 +517,9 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
         s.alt = Act::Open(What::Menu(Menu::Power));
         s.pic = Some(START.into());
     });
-    let n = st.tasks.len().min(ctx.apps);
-    for t in &st.tasks[..n] {
+    let tasks = st.tasks_on(ctx.monitor);
+    let n = tasks.len().min(ctx.apps);
+    for t in &tasks[..n] {
         f.add(slot, |ui, r| {
             let name = st.app_name(&t.id);
             let on = t.windows.contains(&st.active);
@@ -518,9 +556,9 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
             }
         });
     }
-    if n < st.tasks.len() {
+    if n < tasks.len() {
         f.add(slot, |ui, r| {
-            let alert = st.tasks[n..].iter().any(|t| st.alert(t));
+            let alert = tasks[n..].iter().any(|t| st.alert(t));
             ui.p.icon(g::MORE, r, 16.0, if alert { c.warn } else { c.dim });
             ui.spot(r.center(spot_sz.0, spot_sz.1), tr("More apps"), 11.0, Act::Toggle(What::Widget(Island::Apps)));
         });
