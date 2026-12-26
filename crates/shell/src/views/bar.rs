@@ -76,25 +76,33 @@ impl<'a, 'p> Flow<'_, 'a, 'p> {
 }
 
 pub fn size(st: &State, sh: &Shared, ctx: Ctx, i: Island) -> (f32, f32) {
-    let h = if i == Island::Pill { pill_height(st) } else { bar_h(st) };
+    let h = if i == Island::Pill { pill_height(st, ctx.monitor) } else { bar_h(st) };
     let mut f = Flow { ui: None, sh, c: st.pal, x: 0.0, h };
     island(&mut f, st, ctx, i);
     (f.x.ceil(), h)
 }
-pub fn pill_height(st: &State) -> f32 {
+/// The Dynamic Island in a mode of its own choosing, whatever it shows right now.
+pub fn pill_size(st: &State, sh: &Shared, ctx: Ctx, mode: IslandMode) -> (f32, f32) {
+    let h = island_height(st, mode);
+    let mut f = Flow { ui: None, sh, c: st.pal, x: 0.0, h };
+    pill_in(&mut f, st, ctx.monitor, mode);
+    (f.x.ceil(), h)
+}
+fn island_height(st: &State, mode: IslandMode) -> f32 {
+    match mode {
+        IslandMode::Tucked => 10.0,
+        IslandMode::Compact => 28.0,
+        IslandMode::Rest => 36.0,
+        IslandMode::Full => match st.pill() {
+            Pill::Media => 64.0,
+            Pill::Toast => 58.0,
+            _ => 44.0,
+        },
+    }
+}
+pub fn pill_height(st: &State, monitor: isize) -> f32 {
     if st.cfg.bar.dynamic_island {
-        return match st.island_visual() {
-            IslandMode::Tucked => 16.0,
-            IslandMode::Compact => 26.0,
-            IslandMode::Full => match st.pill() {
-                Pill::Idle => 32.0,
-                Pill::Volume => 38.0,
-                Pill::Media => 44.0,
-                Pill::Timer => 40.0,
-                Pill::Toast => 56.0,
-                _ => 42.0,
-            },
-        };
+        return island_height(st, st.island_visual(monitor));
     }
     match st.pill() {
         Pill::Toast => 62.0,
@@ -322,7 +330,7 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
     let c = f.c;
     let day = Date::of(st.now);
     match i {
-        Island::Pill => return pill(f, st),
+        Island::Pill => return pill(f, st, ctx.monitor),
         Island::Apps => return apps(f, st, ctx),
         Island::Tray => return tray(f, st, ctx),
         Island::Status => {
@@ -335,6 +343,9 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                 f.gap(9.0);
                 let r = rect(from, 4.0, f.x - from, f.h - 8.0);
                 if let Some(ui) = &mut f.ui {
+                    if st.cfg.bar.dynamic_island && from > 6.0 {
+                        ui.p.fill(rect(from, r.cy() - 7.0, 1.0, 14.0), 0.5, c.line);
+                    }
                     let s = ui.spot(r, label, 16.0, act);
                     s.alt = Act::Open(What::Menu(Menu::Bar));
                     s.detail = detail;
@@ -548,10 +559,16 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
             };
             ui.out.sprites.push(Sprite { key: t.id.clone(), r: icon, draw, magnify: true });
             if !t.windows.is_empty() {
+                // A single, low-contrast selection glides behind the active app.
+                if on {
+                    let tint = c.accent.alpha(if c.dark { 0.15 } else { 0.10 });
+                    let side = r.h - 8.0;
+                    ui.out.sprites.push(Sprite { key: "active:".into(), r: r.center(side, side), draw: Drawn::Dot(tint), magnify: false });
+                }
                 let w = if on {
-                    16.0
+                    14.0
                 } else if t.windows.len() > 1 {
-                    9.0
+                    8.0
                 } else {
                     4.0
                 };
@@ -562,7 +579,7 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
                 } else {
                     c.faint
                 };
-                ui.out.sprites.push(Sprite { key: format!("dot:{}", t.id), r: rect(r.cx() - w / 2.0, r.bottom() - 6.0, w, 3.4), draw: Drawn::Dot(col), magnify: false });
+                ui.out.sprites.push(Sprite { key: format!("dot:{}", t.id), r: rect(r.cx() - w / 2.0, r.bottom() - 6.0, w, 3.0), draw: Drawn::Dot(col), magnify: false });
             }
         });
     }
@@ -606,15 +623,26 @@ pub fn music_color(st: &State) -> Color {
 }
 
 /// Where the picture of a screenshot sits in the pill.
-pub fn shot_place(st: &State) -> Option<Rect> {
+pub fn shot_place(st: &State, monitor: isize) -> Option<Rect> {
     let p = st.stash.get(st.shot?.id)?.picture?;
     let w = (SHOT_H * p.w as f32 / p.h.max(1) as f32).clamp(SHOT_H, 64.0).round();
-    Some(rect(SHOT_GAP, (pill_height(st) - SHOT_H) / 2.0, w, SHOT_H))
+    Some(rect(SHOT_GAP, (pill_height(st, monitor) - SHOT_H) / 2.0, w, SHOT_H))
+}
+
+/// Preserve the album hue even when a dark cover or a light system theme
+/// would make the accent disappear on the black capsule.
+fn on_black(c: Color) -> Color {
+    if c.contrast(Color::BLACK) >= 4.5 {
+        c
+    } else {
+        c.mix(Color::WHITE, 0.48)
+    }
 }
 
 /// High-contrast OLED palette for the Dynamic Island capsule regardless of light/dark theme.
 fn di_palette(c: Palette) -> Palette {
     Palette {
+        accent: on_black(c.accent),
         text: Color { r: 0.973, g: 0.980, b: 0.988, a: 1.0 },
         dim: Color { r: 0.886, g: 0.910, b: 0.941, a: 0.72 },
         faint: Color { r: 0.886, g: 0.910, b: 0.941, a: 0.48 },
@@ -625,205 +653,186 @@ fn di_palette(c: Palette) -> Palette {
     }
 }
 
-fn pill(f: &mut Flow, st: &State) {
-    let di = st.cfg.bar.dynamic_island;
-    if di {
-        f.c = di_palette(f.c);
-        match st.island_visual() {
-            IslandMode::Tucked => {
-                let c = f.c;
-                let playing = st.track.as_ref().is_some_and(|t| t.playing);
-                let timer = st.timer.is_some();
-                let mic = !st.in_use.microphone.is_empty();
-                let cam = !st.in_use.camera.is_empty();
-                let bat_alert = st.battery.filter(|b| b.charging || b.percent <= 20);
-                let active = playing || timer || mic || cam || bat_alert.is_some();
-                let w = if active { 96.0 } else { 72.0 };
-                let mc = music_color(st);
-                f.add(w, |ui, r| {
-                    // Visible notch strip is y=6..16 (top 6px are tucked above the screen edge).
-                    let vy = 10.8;
-                    if timer {
-                        if let Some(t) = &st.timer {
-                            let frac = (t.left().as_secs_f32() / t.total.max(1) as f32).clamp(0.0, 1.0);
-                            let bw = 28.0;
-                            ui.p.fill(rect(r.cx() - bw / 2.0, vy - 1.0, bw, 2.0), 1.0, c.track);
-                            ui.p.fill(rect(r.cx() - bw / 2.0, vy - 1.0, (bw * frac).max(2.0), 2.0), 1.0, c.accent);
-                        }
-                    } else {
-                        ui.p.fill(rect(r.cx() - 12.0, vy - 0.9, 24.0, 1.8), 0.9, Color { r: 1.0, g: 1.0, b: 1.0, a: 0.22 });
-                    }
-                    if playing {
-                        ui.out.wave = Some((rect(r.x + 10.0, vy - 3.2, 15.0, 6.4), mc));
-                    } else if let Some(b) = bat_alert {
-                        let col = if b.charging { c.good } else { c.warn };
-                        ui.p.circle(r.x + 13.0, vy, 2.8, col.alpha(0.22));
-                        ui.p.circle(r.x + 13.0, vy, 1.6, col);
-                    }
-                    let mut rx = r.right() - 13.0;
-                    if cam {
-                        ui.p.circle(rx, vy, 3.0, c.good.alpha(0.20));
-                        ui.p.circle(rx, vy, 1.6, c.good);
-                        rx -= 7.0;
-                    }
-                    if mic {
-                        ui.p.circle(rx, vy, 3.0, c.warn.alpha(0.20));
-                        ui.p.circle(rx, vy, 1.6, c.warn);
-                    }
-                });
-                return;
-            }
-            IslandMode::Compact => {
-                let c = f.c;
-                match st.pill() {
-                    Pill::Idle => {
-                        let mic = !st.in_use.microphone.is_empty();
-                        let cam = !st.in_use.camera.is_empty();
-                        let bat_alert = st.battery.filter(|b| b.charging || b.percent <= 20);
-                        let active = mic || cam || bat_alert.is_some();
-                        let w = if active { 124.0 } else { 104.0 };
-                        f.add(w, |ui, r| {
-                            if let Some(b) = bat_alert {
-                                let col = if b.charging { c.good } else { c.warn };
-                                ui.p.circle(r.x + 13.0, r.cy(), 2.4, col);
-                                ui.text(&format!("{}%", b.percent), rect(r.x + 19.0, r.y, 40.0, r.h), 11.0, 600, col);
-                            } else {
-                                let sx = r.x + 15.0;
-                                ui.p.fill(rect(sx - 7.0, r.cy() - 2.5, 14.0, 5.0), 2.5, Color { r: 0.032, g: 0.038, b: 0.055, a: 0.95 });
-                                ui.p.circle(sx, r.cy(), 1.3, Color { r: 0.14, g: 0.22, b: 0.40, a: 0.34 });
-                            }
-                            let mut dx = r.right() - 26.0;
-                            if cam {
-                                ui.p.circle(dx, r.cy(), 4.0, c.good.alpha(0.20));
-                                ui.p.circle(dx, r.cy(), 2.0, c.good);
-                                dx -= 9.0;
-                            }
-                            if mic {
-                                ui.p.circle(dx, r.cy(), 4.0, c.warn.alpha(0.20));
-                                ui.p.circle(dx, r.cy(), 2.0, c.warn);
-                            }
-                            let lx = r.right() - 13.0;
-                            ui.p.circle(lx, r.cy(), 4.8, Color { r: 0.11, g: 0.12, b: 0.16, a: 0.78 });
-                            ui.p.circle(lx, r.cy(), 3.7, Color { r: 0.02, g: 0.03, b: 0.05, a: 1.0 });
-                            ui.p.circle(lx, r.cy(), 2.2, Color { r: 0.15, g: 0.28, b: 0.58, a: 0.36 });
-                            ui.p.circle(lx - 0.8, r.cy() - 0.8, 0.8, Color { r: 0.78, g: 0.90, b: 1.0, a: 0.44 });
-                        });
-                        return;
-                    }
-                    Pill::Media => {
-                        let Some(t) = &st.track else { return };
-                        let mc = music_color(st);
-                        f.gap(5.0);
-                        f.add(18.0, |ui, r| {
-                            let r = r.center(18.0, 18.0);
-                            match &st.cover {
-                                Some(k) => ui.p.image(&k.1, r, 5.0, 1.0),
-                                None => ui.picture(&IconRef::App(t.app.clone()), r),
-                            }
-                            ui.p.stroke(r, 5.0, 0.6, Color { r: 1.0, g: 1.0, b: 1.0, a: 0.14 });
-                        });
-                        f.gap(7.0);
-                        let w = f.sh.measure(&t.title, 11.5, 600, None).0.ceil() + 2.0;
-                        f.add(w.clamp(48.0, 145.0), |ui, r| {
-                            let full = ui.p.measure(&t.title, 11.5, 600);
-                            let style = Ui::style(11.5, 600, c.text, Align::Left);
-                            if full > r.w && st.cfg.look.marquee && st.animations_on() {
-                                ui.out.marquee = Some((r, t.title.clone(), style));
-                            } else {
-                                ui.p.text(&t.title, r, style);
-                            }
-                        });
-                        f.gap(7.0);
-                        f.add(18.0, |ui, r| ui.out.wave = Some((r.center(18.0, 12.0), mc)));
-                        f.gap(8.0);
-                        return;
-                    }
-                    Pill::Timer => {
-                        let Some(t) = &st.timer else { return };
-                        let left = t.left().as_secs_f32();
-                        f.gap(8.0);
-                        f.add(20.0, |ui, r| {
-                            ui.p.ring(r.cx(), r.cy(), 8.5, 2.2, left / t.total.max(1) as f32, c.accent, c.track);
-                        });
-                        f.gap(6.0);
-                        f.sized(&countdown(left.ceil() as i64), &countdown(t.total), 13.0, 600, c.text);
-                        f.gap(10.0);
-                        return;
-                    }
-                    Pill::Next(i) => {
-                        let e = &st.events[i];
-                        let min = (e.start - st.now + 59) / 60;
-                        f.gap(10.0);
-                        f.icon(g::CALENDAR, 12.5, c.accent);
-                        f.gap(6.0);
-                        let label = format!("{} · {}", e.title, if min > 0 { format!("{min}m") } else { tr("now").to_string() });
-                        let w = f.sh.measure(&label, 12.0, 600, None).0.min(150.0).ceil() + 1.0;
-                        f.add(w, |ui, r| ui.text(&label, r, 12.0, 600, c.text));
-                        f.gap(10.0);
-                        return;
-                    }
-                    Pill::Agents => {
-                        let list = st.busy_agents();
-                        let label = match list[..] {
-                            [a] => a.title.clone(),
-                            _ => format!("{} {}", list.len(), tr("agents")),
-                        };
-                        f.gap(10.0);
-                        f.icon(g::CODE, 12.5, c.accent);
-                        f.gap(6.0);
-                        let w = f.sh.measure(&label, 12.0, 600, None).0.min(150.0).ceil() + 1.0;
-                        f.add(w, |ui, r| ui.text(&label, r, 12.0, 600, c.text));
-                        f.gap(10.0);
-                        return;
-                    }
-                    _ => {}
-                }
-            }
-            IslandMode::Full => {}
+/// The two privacy lights keep their order and colour throughout a transition.
+fn privacy(ui: &Ui, st: &State, right: f32, y: f32, radius: f32) {
+    let mut x = right;
+    for (apps, color) in [(&st.in_use.camera, ui.c.good), (&st.in_use.microphone, ui.c.warn)] {
+        if !apps.is_empty() {
+            ui.p.circle(x, y, radius * 1.85, color.alpha(0.17));
+            ui.p.circle(x, y, radius, color);
+            x -= radius * 4.5;
         }
     }
+}
+
+fn tucked(f: &mut Flow, st: &State) {
     let c = f.c;
-    match st.pill() {
-        Pill::Idle => {
-            if di {
-                // iPhone 18 Pro Max Dynamic Island capsule under the webcam
-                let mic = !st.in_use.microphone.is_empty();
-                let cam = !st.in_use.camera.is_empty();
-                let bat_alert = st.battery.filter(|b| b.charging || b.percent <= 20);
-                let active = mic || cam || bat_alert.is_some();
-                let w = if active { 156.0 } else { 132.0 };
-                f.add(w, |ui, r| {
-                    // Left FaceID optical slot or live battery badge
-                    if let Some(b) = bat_alert {
-                        let col = if b.charging { c.good } else { c.warn };
-                        ui.p.circle(r.x + 16.0, r.cy(), 3.0, col);
-                        ui.text(&format!("{}%", b.percent), rect(r.x + 24.0, r.y, 44.0, r.h), 11.5, 600, col);
-                    } else {
-                        let sx = r.x + 17.0;
-                        ui.p.fill(rect(sx - 9.0, r.cy() - 3.5, 18.0, 7.0), 3.5, Color { r: 0.032, g: 0.038, b: 0.055, a: 0.95 });
-                        ui.p.circle(sx, r.cy(), 1.8, Color { r: 0.14, g: 0.22, b: 0.40, a: 0.36 });
+    let playing = st.track.as_ref().is_some_and(|t| t.playing);
+    let battery = st.battery.filter(|b| b.charging || b.percent <= 20);
+    let active = playing || st.timer.is_some() || !st.in_use.microphone.is_empty() || !st.in_use.camera.is_empty() || battery.is_some();
+    f.add(if active { 112.0 } else { 88.0 }, |ui, r| {
+        let y = r.cy();
+        let rail = rect(r.cx() - 15.0, y - 1.0, 30.0, 2.0);
+        if let Some(t) = &st.timer {
+            let frac = (t.left().as_secs_f32() / t.total.max(1) as f32).clamp(0.0, 1.0);
+            ui.p.fill(rail, 1.0, c.track);
+            let col = if t.paused.is_some() { c.dim } else { c.accent };
+            ui.p.fill(rect(rail.x, rail.y, (rail.w * frac).max(2.0), rail.h), 1.0, col);
+        } else {
+            let col = match st.pill() {
+                Pill::Next(_) => c.accent,
+                Pill::Agents if st.busy_agents().iter().any(|a| a.phase.waits()) => c.warn,
+                _ => Color::WHITE.alpha(0.55),
+            };
+            ui.p.fill_gradient(rail, 1.0, &[(0.0, col.alpha(0.12)), (0.5, col), (1.0, col.alpha(0.12))], true);
+        }
+        if playing {
+            ui.out.wave = Some((rect(r.x + 10.0, y - 3.0, 15.0, 6.0), on_black(music_color(st))));
+        } else if let Some(b) = battery {
+            let col = if b.charging { c.good } else { c.warn };
+            ui.p.fill(rect(r.x + 11.0, y - 1.5, 9.0, 3.0), 1.5, col);
+        }
+        privacy(ui, st, r.right() - 12.0, y, 1.7);
+    });
+}
+
+fn idle(f: &mut Flow, st: &State, mode: IslandMode) {
+    let compact = mode == IslandMode::Compact;
+    let c = f.c;
+    let battery = st.battery.filter(|b| b.charging || b.percent <= 20);
+    let (font, side) = match mode {
+        IslandMode::Full => (15.5, 22.0),
+        IslandMode::Rest => (13.5, 16.0),
+        _ => (12.0, 13.0),
+    };
+    f.gap(side);
+    if let Some(b) = battery {
+        let col = if b.charging { c.good } else { c.warn };
+        f.icon(battery_glyph(&b), font + 1.0, col);
+        f.gap(4.0);
+        f.sized(&format!("{}%", b.percent), "88%", font - 1.0, 600, col);
+    } else if !compact {
+        let d = st.today();
+        f.text(&format!("{} {}", weekday_short(d.weekday()), d.d), font - 1.0, 500, c.dim);
+    }
+    if battery.is_some() || !compact {
+        f.add(19.0, |ui, r| ui.p.circle(r.cx(), r.cy(), 1.7, c.accent));
+    }
+    let time = st.bar_clock();
+    let w = f.sh.measure(&st.bar_clock_sample(), font, 600, None).0.ceil() + 2.0;
+    f.add(w, |ui, r| ui.center(&time, r, font, 600, c.text));
+    f.gap(side);
+}
+
+fn pill(f: &mut Flow, st: &State, monitor: isize) {
+    pill_in(f, st, monitor, st.island_visual(monitor));
+}
+fn pill_in(f: &mut Flow, st: &State, monitor: isize, mode: IslandMode) {
+    if st.cfg.bar.dynamic_island {
+        f.c = di_palette(f.c);
+        if let Some(ui) = &mut f.ui {
+            ui.c = f.c;
+        }
+        if mode == IslandMode::Tucked {
+            return tucked(f, st);
+        }
+    }
+    pill_content(f, st, monitor, mode);
+    if st.cfg.bar.dynamic_island {
+        let lights = u8::from(!st.in_use.camera.is_empty()) + u8::from(!st.in_use.microphone.is_empty());
+        if lights > 0 {
+            let radius = if mode == IslandMode::Compact { 2.0 } else { 2.5 };
+            f.add(radius * (4.5 * f32::from(lights) + 2.0), |ui, r| privacy(ui, st, r.right() - radius * 5.5, r.cy(), radius));
+        }
+    }
+}
+
+fn pill_content(f: &mut Flow, st: &State, monitor: isize, mode: IslandMode) {
+    let di = st.cfg.bar.dynamic_island;
+    let c = f.c;
+    if matches!(mode, IslandMode::Rest | IslandMode::Compact) {
+        // Something small on the left, its state on the right, and black in between.
+        let rest = mode == IslandMode::Rest;
+        let middle = if rest { 86.0 } else { 62.0 };
+        match st.pill() {
+            Pill::Idle => return idle(f, st, mode),
+            Pill::Media => {
+                let Some(t) = &st.track else { return };
+                let mc = music_color(st);
+                let (art, round) = if rest { (24.0, 7.0) } else { (19.0, 5.5) };
+                f.gap(if rest { 7.0 } else { 5.0 });
+                f.add(art, |ui, r| {
+                    let r = r.center(art, art);
+                    match &st.cover {
+                        Some(k) => ui.p.image(&k.1, r, round, 1.0),
+                        None => ui.picture(&IconRef::App(t.app.clone()), r),
                     }
-                    // Privacy indicators (both mic & camera shown simultaneously if active)
-                    let mut dx = r.right() - 34.0;
-                    if cam {
-                        ui.p.circle(dx, r.cy(), 5.0, c.good.alpha(0.20));
-                        ui.p.circle(dx, r.cy(), 2.5, c.good);
-                        dx -= 12.0;
-                    }
-                    if mic {
-                        ui.p.circle(dx, r.cy(), 5.0, c.warn.alpha(0.20));
-                        ui.p.circle(dx, r.cy(), 2.5, c.warn);
-                    }
-                    // Multi-layer camera sensor lens (subtle titanium ring + sapphire iris + glint)
-                    let lx = r.right() - 16.5;
-                    ui.p.circle(lx, r.cy(), 6.2, Color { r: 0.11, g: 0.12, b: 0.16, a: 0.78 });
-                    ui.p.circle(lx, r.cy(), 4.9, Color { r: 0.015, g: 0.02, b: 0.04, a: 1.0 });
-                    ui.p.circle(lx, r.cy(), 2.8, Color { r: 0.15, g: 0.28, b: 0.58, a: 0.36 });
-                    ui.p.circle(lx - 1.1, r.cy() - 1.1, 1.0, Color { r: 0.78, g: 0.90, b: 1.0, a: 0.48 });
-                    ui.p.circle(lx + 1.0, r.cy() + 1.0, 0.55, Color { r: 0.45, g: 0.65, b: 1.0, a: 0.28 });
+                    ui.p.stroke(r, round, 0.6, Color { r: 1.0, g: 1.0, b: 1.0, a: 0.14 });
                 });
+                // The title comes with a new song and whenever it is pointed at.
+                f.gap(middle);
+                let wave = if rest { (22.0, 16.0) } else { (18.0, 12.0) };
+                f.add(wave.0, |ui, r| {
+                    if t.playing {
+                        ui.out.wave = Some((r.center(wave.0, wave.1), on_black(mc)));
+                    } else {
+                        ui.p.icon(g::PAUSE, r, wave.1 - 3.0, c.dim);
+                    }
+                });
+                f.gap(if rest { 12.0 } else { 9.0 });
                 return;
             }
+            Pill::Timer => {
+                let Some(t) = &st.timer else { return };
+                let left = t.left().as_secs_f32();
+                let r0 = if rest { 9.5 } else { 7.5 };
+                f.gap(if rest { 9.0 } else { 7.0 });
+                f.add(r0 * 2.0 + 2.0, |ui, r| {
+                    ui.p.ring(r.cx(), r.cy(), r0, 2.4, left / t.total.max(1) as f32, c.accent, c.track);
+                });
+                f.gap(middle * 0.6);
+                f.sized(&countdown(left.ceil() as i64), &countdown(t.total), if rest { 14.0 } else { 12.5 }, 600, c.accent);
+                f.gap(if rest { 14.0 } else { 11.0 });
+                return;
+            }
+            Pill::Next(i) => {
+                let e = &st.events[i];
+                let min = (e.start - st.now + 59) / 60;
+                f.gap(10.0);
+                f.icon(g::CALENDAR, 12.5, c.accent);
+                f.gap(6.0);
+                // Keep the ETA visible even for long meeting names.
+                let w = f.sh.measure(&e.title, 12.0, 600, None).0.min(110.0).ceil() + 1.0;
+                f.add(w, |ui, r| ui.text(&e.title, r, 12.0, 600, c.text));
+                f.gap(7.0);
+                if min > 0 {
+                    f.sized(&format!("{min}m"), "88m", 11.5, 600, c.dim);
+                } else {
+                    f.text(tr("now"), 11.5, 600, c.dim);
+                }
+                f.gap(10.0);
+                return;
+            }
+            Pill::Agents => {
+                let list = st.busy_agents();
+                let label = match list[..] {
+                    [a] => a.title.clone(),
+                    _ => format!("{} {}", list.len(), tr("agents")),
+                };
+                f.gap(10.0);
+                f.icon(g::CODE, 12.5, if list.iter().any(|a| a.phase.waits()) { c.warn } else { c.accent });
+                f.gap(6.0);
+                let w = f.sh.measure(&label, 12.0, 600, None).0.min(150.0).ceil() + 1.0;
+                f.add(w, |ui, r| ui.text(&label, r, 12.0, 600, c.text));
+                f.gap(10.0);
+                return;
+            }
+            _ => {}
+        }
+    }
+    match st.pill() {
+        Pill::Idle if di => idle(f, st, mode),
+        Pill::Idle => {
             f.gap(18.0);
             f.add(8.0, |ui, r| ui.p.circle(r.cx(), r.cy(), 3.5, c.accent));
             f.gap(9.0);
@@ -858,29 +867,37 @@ fn pill(f: &mut Flow, st: &State) {
         }
         Pill::Media => {
             let Some(t) = &st.track else { return };
-            let mc = music_color(st);
-            let art = 30.0;
-            f.gap(8.0);
+            let mc = if di { on_black(music_color(st)) } else { music_color(st) };
+            let (art, round) = if di { (44.0, 11.0) } else { (30.0, 8.5) };
+            f.gap(if di { 10.0 } else { 8.0 });
             f.add(art, |ui, r| {
                 let r = r.center(art, art);
-                if di {
-                    ui.p.fill(r.inset(-1.5, -1.5), 9.5, mc.alpha(0.20));
-                }
                 match &st.cover {
-                    Some(k) => ui.p.image(&k.1, r, 8.5, 1.0),
+                    Some(k) => ui.p.image(&k.1, r, round, 1.0),
                     None => ui.picture(&IconRef::App(t.app.clone()), r),
                 }
                 if di {
-                    ui.p.stroke(r, 8.5, 0.6, Color { r: 1.0, g: 1.0, b: 1.0, a: 0.16 });
+                    ui.p.stroke(r, round, 0.8, Color::WHITE.alpha(0.14));
                 }
             });
-            f.gap(10.0);
+            f.gap(if di { 12.0 } else { 10.0 });
             let w = f.sh.measure(&t.title, 13.0, 600, None).0.max(f.sh.measure(&t.artist, 11.5, 400, None).0).ceil() + 2.0;
-            let shown = w.clamp(60.0, 210.0);
+            // Group similar titles so the transport controls remain steady between tracks.
+            let shown = if di { ((w / 32.0).ceil() * 32.0).clamp(128.0, 208.0) } else { w.clamp(60.0, 210.0) };
             f.add(shown, |ui, r| {
                 let full = ui.p.measure(&t.title, 13.0, 600);
                 let has_prog = di && t.duration > 0.0;
-                let block_h = if has_prog { 35.0 } else { 32.0 };
+                let block_h = if t.artist.is_empty() && di {
+                    if has_prog {
+                        23.0
+                    } else {
+                        18.0
+                    }
+                } else if has_prog {
+                    42.0
+                } else {
+                    32.0
+                };
                 let top_y = (r.h - block_h) / 2.0;
                 let (title, artist) = if t.artist.is_empty() { (rect(r.x, top_y, r.w, 18.0), None) } else { (rect(r.x, top_y, r.w, 17.0), Some(rect(r.x, top_y + 15.0, r.w, 15.0))) };
                 let style = Ui::style(13.0, 600, c.text, Align::Left);
@@ -896,33 +913,49 @@ fn pill(f: &mut Flow, st: &State) {
                     let frac = (t.now() / t.duration).clamp(0.0, 1.0) as f32;
                     let pb = rect(r.x, top_y + block_h - 2.0, r.w, 2.0);
                     ui.p.fill(pb, 1.0, c.track);
-                    ui.p.fill(rect(pb.x, pb.y, (pb.w * frac).max(2.0), pb.h), 1.0, mc);
+                    if frac > 0.0 {
+                        let fill = rect(pb.x, pb.y, (pb.w * frac).max(2.0), pb.h);
+                        ui.p.fill_gradient(fill, 1.0, &[(0.0, mc), (1.0, mc.mix(Color::WHITE, 0.28))], true);
+                    }
                 }
             });
             if di {
-                f.gap(8.0);
-                if t.can_prev {
-                    f.add(22.0, |ui, r| {
-                        ui.icon_button(r.center(22.0, 22.0), g::PREV, tr("Previous"), Act::Media(smooth_platform::media::Cmd::Prev));
+                use smooth_platform::media::Cmd;
+                f.gap(9.0);
+                let skip = |f: &mut Flow, glyph, label, cmd| {
+                    f.add(24.0, |ui, r| {
+                        ui.p.icon(glyph, r, 12.0, c.dim);
+                        ui.spot(r.center(24.0, 26.0), label, 12.0, Act::Media(cmd));
                     });
+                };
+                if t.can_prev {
+                    skip(f, g::PREV, tr("Previous"), Cmd::Prev);
                     f.gap(2.0);
                 }
-                f.add(26.0, |ui, r| {
-                    let (gl, l) = if t.playing { (g::PAUSE, tr("Pause")) } else { (g::PLAY, tr("Play")) };
-                    ui.icon_button(r.center(26.0, 26.0), gl, l, Act::Media(smooth_platform::media::Cmd::Toggle));
+                f.add(28.0, |ui, r| {
+                    let (glyph, label) = if t.playing { (g::PAUSE, tr("Pause")) } else { (g::PLAY, tr("Play")) };
+                    let button = r.center(28.0, 28.0);
+                    let tint = mc.mix(Color::WHITE, 0.70);
+                    ui.p.fill_gradient(button, 14.0, &[(0.0, tint.mix(Color::WHITE, 0.55)), (1.0, tint)], false);
+                    ui.p.icon(glyph, button, 12.0, Color::BLACK);
+                    ui.spot(button, label, 14.0, Act::Media(Cmd::Toggle));
                 });
                 if t.can_next {
                     f.gap(2.0);
-                    f.add(22.0, |ui, r| {
-                        ui.icon_button(r.center(22.0, 22.0), g::NEXT, tr("Next"), Act::Media(smooth_platform::media::Cmd::Next));
-                    });
+                    skip(f, g::NEXT, tr("Next"), Cmd::Next);
                 }
-                f.gap(6.0);
+                f.gap(8.0);
             } else {
                 f.gap(14.0);
             }
-            f.add(if di { 24.0 } else { 26.0 }, |ui, r| ui.out.wave = Some((r.center(if di { 24.0 } else { 26.0 }, if di { 18.0 } else { 20.0 }), mc)));
-            f.gap(if di { 11.0 } else { 16.0 });
+            f.add(if di { 20.0 } else { 26.0 }, |ui, r| {
+                if di && !t.playing {
+                    ui.p.fill(r.center(14.0, 2.0), 1.0, mc.alpha(0.6));
+                } else {
+                    ui.out.wave = Some((r.center(r.w, if di { 16.0 } else { 20.0 }), mc));
+                }
+            });
+            f.gap(if di { 14.0 } else { 16.0 });
         }
         Pill::Timer => {
             let Some(t) = &st.timer else { return };
@@ -979,7 +1012,7 @@ fn pill(f: &mut Flow, st: &State) {
             f.gap(12.0);
         }
         Pill::Shot => {
-            let Some((shot, item, place)) = st.shot.and_then(|s| Some((s, st.stash.get(s.id)?, shot_place(st)?))) else { return };
+            let Some((shot, item, place)) = st.shot.and_then(|s| Some((s, st.stash.get(s.id)?, shot_place(st, monitor)?))) else { return };
             f.gap(SHOT_GAP);
             f.add(place.w, |ui, r| {
                 let r = r.center(place.w, place.h);
@@ -1092,6 +1125,13 @@ pub fn code(ui: &mut Ui) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn even_dark_covers_remain_visible_on_black() {
+        use smooth_core::color::{rgb, Color};
+        for color in [Color::BLACK, rgb(0x151736), rgb(0x000075), rgb(0xffcd32)] {
+            assert!(super::on_black(color).contrast(Color::BLACK) >= 4.5);
+        }
+    }
     #[test]
     fn codes_are_split_in_half() {
         assert_eq!(super::spaced("482913"), "482 913");

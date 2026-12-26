@@ -144,7 +144,7 @@ pub struct Overlay {
     panels: ContainerVisual,
     touch: Touch,
     style: GlassStyle,
-    island: GlassStyle,
+    dynamic_island: bool,
     wall: Option<Layer>,
     thumbs: Thumbs,
     thumbs_at: Option<Instant>,
@@ -210,7 +210,7 @@ impl Overlay {
             panels,
             touch,
             style: GlassStyle::new(gfx, Backdrop::Solid, scale, Self::shadow(st))?,
-            island: GlassStyle::island(gfx, scale, Self::shadow(st))?,
+            dynamic_island: st.cfg.bar.dynamic_island,
             wall: None,
             thumbs: Thumbs::new(show),
             thumbs_at: None,
@@ -250,14 +250,13 @@ impl Overlay {
         (x as f32 / self.scale, y as f32 / self.scale)
     }
 
-    /// Glass made of a blurred picture of the wallpaper; `None` for live blur or a plain colour.
-    fn island_style(&self, st: &State, i: Island, what: &What) -> GlassStyle {
-        if st.cfg.bar.dynamic_island && i == Island::Pill && matches!(what, What::Island(Island::Pill)) {
-            self.island.clone()
-        } else {
-            self.style.clone()
+    fn island_style(&self, st: &State, what: &What) -> GlassStyle {
+        match what {
+            What::Island(i) => self.style.bar(st.cfg.bar.dynamic_island && *i == Island::Pill),
+            _ => self.style.clone(),
         }
     }
+    /// Glass made of a blurred picture of the wallpaper; None for live blur or a plain colour.
     pub fn restyle(&mut self, st: &State, motion: Motion, solid: bool, wall: Option<&Rc<Bitmap>>) -> Result<()> {
         let backdrop = match wall {
             _ if solid => Backdrop::Solid,
@@ -273,12 +272,13 @@ impl Overlay {
         };
         let strength = Self::shadow(st);
         self.style = GlassStyle::new(&self.gfx, backdrop, self.scale, strength)?;
-        self.island = GlassStyle::island(&self.gfx, self.scale, strength)?;
         let cx = Cx { gfx: &self.gfx, st, motion, ctx: self.ctx, scale: self.scale };
-        let di = st.cfg.bar.dynamic_island;
         for (i, s) in &mut self.bar {
-            let st_i = if di && *i == Island::Pill && matches!(s.what, What::Island(Island::Pill)) { &self.island } else { &self.style };
-            s.redo(&cx, st_i)?;
+            if matches!(s.what, What::Island(_)) {
+                s.redo(&cx, &self.style.bar(st.cfg.bar.dynamic_island && *i == Island::Pill))?;
+            } else {
+                s.redo(&cx, &self.style)?;
+            }
         }
         for s in [&mut self.pop, &mut self.sheet, &mut self.menu, &mut self.tip, &mut self.cargo].into_iter().flatten() {
             s.redo(&cx, &self.style)?;
@@ -341,6 +341,7 @@ impl Overlay {
         let cx = Cx { gfx: &self.gfx, st, motion, ctx: self.ctx, scale: self.scale };
         let size = (self.m.w as f32, self.m.h as f32);
         let first = self.bar.is_empty();
+        let switched = std::mem::replace(&mut self.dynamic_island, st.cfg.bar.dynamic_island) != st.cfg.bar.dynamic_island;
         let unseen = std::mem::take(&mut self.unseen);
 
         let mut old = std::mem::take(&mut self.bar);
@@ -355,22 +356,27 @@ impl Overlay {
                     let opens = was_island && !is_island;
                     let closes = !was_island && is_island;
                     let di_pill = st.cfg.bar.dynamic_island && *i == Island::Pill;
-                    let morphed = di_pill && is_island && ((r.w - s.rect.w).abs() > 1.5 || (r.h - s.rect.h).abs() > 1.5 || (r.y - s.rect.y).abs() > 0.5);
-                    let grew = r.w > s.rect.w + 1.0 || r.h > s.rect.h + 1.0;
-                    if di_pill && (opens || closes) {
-                        let _ = s.glass.style(&self.island_style(st, *i, &what), &st.pal);
+                    let grew = r.h > s.rect.h || (r.h == s.rect.h && r.w > s.rect.w);
+                    let moved_edge = switched && *i == Island::Pill;
+                    // More than another word on it.
+                    let reshaped = di_pill && was_island && is_island && (r.h - s.rect.h).abs() >= 4.0;
+                    if moved_edge {
+                        s.glass.set_anchor(0.5, if is_top(st, *i) { 0.0 } else { 1.0 })?;
                     }
-                    // Growing swings a little, going back does not — except Dynamic Island's jelly physics.
-                    let spring = if held || unseen {
+                    if opens || closes || moved_edge {
+                        s.glass.style(&self.island_style(st, &what), &st.pal)?;
+                    }
+                    // Reserve the secondary impulse for deliberate panel transitions.
+                    let spring = if held || unseen || moved_edge {
                         None
                     } else if di_pill && opens {
                         motion.island_expand()
                     } else if di_pill && closes {
                         motion.island_collapse()
-                    } else if morphed && grew {
-                        motion.island_expand()
-                    } else if morphed {
-                        motion.island_collapse()
+                    } else if di_pill && is_island {
+                        motion.island_morph(grew)
+                    } else if was_island && is_island {
+                        motion.bar_slide()
                     } else if panel.is_none() && r.w <= s.rect.w && r.h <= s.rect.h {
                         motion.retreat()
                     } else {
@@ -380,11 +386,11 @@ impl Overlay {
                     if di_pill && !held && !unseen {
                         if opens {
                             let _ = s.glass.hover_scale(1.0, motion.island_collapse());
-                            let _ = s.glass.jelly(motion.island_jelly(true), true, 1.0);
+                            let _ = s.glass.jelly(motion.island_jelly(true), true, 0.60);
                         } else if closes {
-                            let _ = s.glass.jelly(motion.island_jelly(false), false, 0.95);
-                        } else if morphed {
-                            let _ = s.glass.jelly(motion.island_jelly(grew), grew, 0.70);
+                            let _ = s.glass.jelly(motion.island_jelly(false), false, 0.45);
+                        } else if reshaped {
+                            let _ = s.glass.jelly(motion.island_jelly(grew), grew, 0.40);
                         }
                     }
                     if opens || held {
@@ -402,8 +408,7 @@ impl Overlay {
                 }
                 None => {
                     let i_edge = if is_top(st, *i) { (0.5, 0.0) } else { (0.5, 1.0) };
-                    let _ = edge;
-                    let i_style = self.island_style(st, *i, &what);
+                    let i_style = self.island_style(st, &what);
                     let s = Surface::new(&cx, &i_style, size, &what, *r, i_edge)?;
                     let c = Carrier::new(&self.gfx, &s.glass)?;
                     self.bars.Children()?.InsertAtTop(&c.visual)?;
@@ -594,6 +599,14 @@ impl Overlay {
         [&self.sheet, &self.pop, &self.cargo].into_iter().flatten().flat_map(|s| s.page.out.thumbs.iter().map(move |(h, r)| (*h, px(r.offset(s.rect.x, s.rect.y), k)))).collect()
     }
 
+    fn interactive(&self, st: &State, (i, s): &(Island, Surface)) -> bool {
+        self.side.shows(*i) && !(matches!(s.what, What::Island(Island::Pill)) && st.island_visual(self.m.id) == IslandMode::Tucked)
+    }
+    /// The place the pill would take in a mode, pointed at or not: its size and how far down it reaches.
+    pub fn pill_room(&self, st: &State, mode: IslandMode) -> (f32, f32) {
+        let (w, h) = views::bar::pill_size(st, &self.gfx.shared, self.ctx, mode);
+        (w * self.scale, (layout::pill_y(mode) + h) * self.scale)
+    }
     /// Take clicks exactly where there is glass.
     fn mask(&mut self, st: &State) {
         let k = self.scale;
@@ -604,12 +617,11 @@ impl Overlay {
             let y = if st.cfg.bar.edge == Edge::Bottom { self.m.h - strip } else { 0 };
             v.push((0, y, self.m.w, y + strip, 0));
         }
-        let resting: Vec<Rect> = self.bar.iter().filter(|b| self.side.shows(b.0) && matches!(b.1.what, What::Island(_))).map(|b| b.1.rect).collect();
-        for r in resting {
+        for r in self.bar.iter().filter(|b| self.interactive(st, b) && matches!(b.1.what, What::Island(_))).map(|b| b.1.rect) {
             let r = px(self.to_the_edge(st, r), k);
             v.push((r.x as i32, r.y as i32, r.right() as i32, r.bottom() as i32, 0));
         }
-        for s in self.bar.iter().filter(|b| self.side.shows(b.0)).map(|b| &b.1).chain([&self.pop, &self.sheet, &self.menu].into_iter().flatten()) {
+        for s in self.bar.iter().filter(|b| self.interactive(st, b)).map(|b| &b.1).chain([&self.pop, &self.sheet, &self.menu].into_iter().flatten()) {
             let r = px(s.rect, k);
             v.push((r.x as i32, r.y as i32, r.right() as i32, r.bottom() as i32, (views::radius(&s.what, s.rect.h) * k) as i32));
         }
@@ -673,7 +685,7 @@ impl Overlay {
     pub fn hit(&self, st: &State, x: f32, y: f32) -> Option<(Slot, Option<Place>)> {
         let mut slots = vec![Slot::Menu, Slot::Sheet, Slot::Pop];
         // An open panel covers its neighbours.
-        let (open, rest): (Vec<_>, Vec<_>) = self.bar.iter().filter(|b| self.side.shows(b.0)).partition(|b| !matches!(b.1.what, What::Island(_)));
+        let (open, rest): (Vec<_>, Vec<_>) = self.bar.iter().filter(|b| self.interactive(st, b)).partition(|b| !matches!(b.1.what, What::Island(_)));
         slots.extend(open.into_iter().chain(rest).map(|b| Slot::Bar(b.0)));
         slots.into_iter().find_map(|s| {
             let f = self.surface(s)?;
@@ -702,7 +714,6 @@ impl Overlay {
     /// Send islands over the edge (`false`) or bring them back (`true`), in a wave that starts at
     /// `from`, a place along the bar, or ends there. Returns how long the last one is on its way.
     fn carry(&self, st: &State, motion: Motion, from: Option<f32>, which: impl Fn(Island) -> Option<bool>) -> Duration {
-        let cx = Cx { gfx: &self.gfx, st, motion, ctx: self.ctx, scale: self.scale };
         let x = from.unwrap_or(self.ctx.w / 2.0);
         // The pill alone comes out from below itself.
         let far = |r: Rect| if self.alone { 0.0 } else { (r.x - x).max(x - r.right()).max(0.0) };
@@ -710,27 +721,26 @@ impl Overlay {
         let (first, last) = list.iter().map(|l| far(l.1.rect)).fold((f32::MAX, 0.0f32), |a, f| (a.0.min(f), a.1.max(f)));
         let mut longest = Duration::ZERO;
         let fade_out = motion.bar_fade_out();
-        let _ = cx;
         for (i, s, c, on) in list {
             let di_pill = st.cfg.bar.dynamic_island && i == Island::Pill;
             let f = far(s.rect);
             let _ = if di_pill {
                 if on {
-                    c.enter(Away { x: 0.0, y: -44.0 * self.scale, scale: 0.45 }, motion.island_expand(), Duration::ZERO, motion.bar_fade_in())
+                    c.enter(Away { x: 0.0, y: -24.0 * self.scale, scale: 0.94 }, motion.island_morph(true), Duration::ZERO, motion.bar_fade_in())
                 } else {
-                    c.leave(Away { x: 0.0, y: -42.0 * self.scale, scale: 0.48 }, motion.island_collapse(), Duration::ZERO, fade_out)
+                    c.leave(Away { x: 0.0, y: -26.0 * self.scale, scale: 0.96 }, motion.island_morph(false), Duration::ZERO, fade_out)
                 }
             } else {
-                let i_dy = if is_top(st, i) { -28.0 } else { 28.0 } * self.scale;
-                let i_dy_out = if is_top(st, i) { -32.0 } else { 32.0 } * self.scale;
+                let i_dy = if is_top(st, i) { -22.0 } else { 22.0 } * self.scale;
+                let i_dy_out = if is_top(st, i) { -26.0 } else { 26.0 } * self.scale;
                 if on {
                     let after = motion.bar_wave(f - first);
                     let near = (1.0 - f / 600.0).max(0.0);
-                    c.enter(Away { x: 0.0, y: i_dy, scale: 0.95 }, motion.bar_open(near), after, motion.bar_fade_in())
+                    c.enter(Away { x: 0.0, y: i_dy, scale: 0.98 }, motion.bar_open(near), after, motion.bar_fade_in())
                 } else {
                     let after = motion.bar_wave((last - f) * 0.45);
                     longest = longest.max(after);
-                    c.leave(Away { x: 0.0, y: i_dy_out, scale: 0.96 }, motion.bar_close(), after, fade_out)
+                    c.leave(Away { x: 0.0, y: i_dy_out, scale: 0.98 }, motion.bar_close(), after, fade_out)
                 }
             };
         }
@@ -790,20 +800,10 @@ impl Overlay {
     pub fn lift(&self, st: &State, i: Island, up: bool, motion: Motion) {
         let Some(s) = self.surface(Slot::Bar(i)).filter(|s| i != Island::Apps && matches!(s.what, What::Island(_))) else { return };
         let di_pill = st.cfg.bar.dynamic_island && i == Island::Pill;
-        let tucked = di_pill && st.island_visual() == IslandMode::Tucked;
-        let dy = if tucked {
-            1.5
-        } else if di_pill {
-            2.5
-        } else if is_top(st, i) {
-            1.5
-        } else {
-            -1.5
-        } * self.scale;
-        let _ = s.glass.lift(if up && !motion.reduced { dy.round() } else { 0.0 }, if di_pill { motion.follow() } else { motion.feedback() });
+        let dy = if is_top(st, i) { 1.5 } else { -1.5 } * self.scale;
+        let _ = s.glass.lift(if up && !motion.reduced { dy.round() } else { 0.0 }, motion.feedback());
         if di_pill {
-            let factor = if tucked { 1.0 } else { 1.022 };
-            let _ = s.glass.hover_scale(if up && !motion.reduced { factor } else { 1.0 }, if up { motion.island_morph() } else { motion.island_collapse() });
+            let _ = s.glass.hover_scale(if up && !motion.reduced { 1.012 } else { 1.0 }, motion.island_morph(up));
         }
     }
     /// Would something of this size show here, with the pointer there on the desktop?
@@ -855,7 +855,7 @@ impl Overlay {
         let time = motion.flight();
         let k = self.scale;
         let pill = self.surface(Slot::Bar(Island::Pill)).filter(|s| !time.is_zero() && self.side.shows(Island::Pill) && matches!(s.what, What::Island(_)))?.rect;
-        let to = px(views::bar::shot_place(st)?.offset(pill.x, pill.y), k);
+        let to = px(views::bar::shot_place(st, self.m.id)?.offset(pill.x, pill.y), k);
         // As large as the pointer can hold, and all of it on the screen.
         let w = (f.width * k).min(self.m.w as f32 / 3.0);
         let h = w * to.h / to.w;

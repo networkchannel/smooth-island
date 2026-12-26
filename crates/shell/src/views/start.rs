@@ -1,8 +1,11 @@
 //! Start and search are one panel: typing turns the first into the second.
 use crate::state::*;
 use crate::ui::*;
+use smooth_compose::{Align, TextStyle};
 use smooth_core::i18n::tr;
 use smooth_core::{rect, Rect};
+use smooth_platform::apps::{App, Kind as Category};
+use std::collections::{BTreeMap, HashSet};
 
 const PAD: f32 = 18.0;
 const COLS: usize = 6;
@@ -14,20 +17,68 @@ const CARD: f32 = 198.0;
 const LINE: f32 = 34.0;
 
 /// What is pinned in Start: the user's choice, or else the taskbar's pins.
-pub fn pinned(st: &State) -> Vec<String> {
-    match &st.cfg.bar.start_pins {
-        Some(p) => p.clone(),
-        None => st.pins().to_vec(),
+pub fn pinned(st: &State) -> &[String] {
+    st.cfg.bar.start_pins.as_deref().unwrap_or_else(|| st.pins())
+}
+
+const FILTERS: f32 = 48.0;
+const HEADING: f32 = 38.0;
+const ENTRY: f32 = 50.0;
+const COLUMNS: usize = 3;
+const LARGE_ENTRY: f32 = 120.0;
+
+fn entry_height(focused: bool, len: usize) -> f32 {
+    if focused && len <= COLUMNS * 3 {
+        LARGE_ENTRY
+    } else {
+        ENTRY
     }
 }
-/// The apps listed below the pins.
-fn listed(st: &State) -> &[smooth_platform::apps::App] {
+
+fn listed(st: &State) -> &[App] {
     if st.cfg.search.all_apps {
         &st.apps
     } else {
         &[]
     }
 }
+
+/// An uninstall can empty the active category while Start is open.
+pub fn category(st: &State) -> Option<Category> {
+    st.category.filter(|kind| listed(st).iter().any(|a| a.kind == *kind))
+}
+
+fn label(kind: Category) -> (&'static str, char) {
+    match kind {
+        Category::Game => (tr("Games"), '\u{E7FC}'),
+        Category::App => (tr("Apps"), g::APPS),
+        Category::Shortcut => (tr("Shortcuts"), g::LINK),
+        Category::Tool => (tr("Tools"), g::SETTINGS),
+        Category::Other => (tr("Other"), g::FOLDER),
+    }
+}
+
+/// Keep alphabetic order from the worker. Pins belong in a focused category,
+/// but appear only once in the overview. Keep empty groups for the filter bar.
+fn groups(st: &State) -> BTreeMap<Category, Vec<&App>> {
+    let selected = category(st);
+    let pins: HashSet<_> = pinned(st).iter().collect();
+    let mut groups = BTreeMap::<_, Vec<_>>::new();
+    for app in listed(st) {
+        let group = groups.entry(app.kind).or_default();
+        if selected.map_or_else(|| !pins.contains(&app.id), |kind| kind == app.kind) {
+            group.push(app);
+        }
+    }
+    groups
+}
+
+fn home_height(st: &State, max_rows: usize) -> f32 {
+    let pins = pinned(st).len().div_ceil(COLS).clamp(1, max_rows);
+    let files = recent(st).div_ceil(2);
+    30.0 + pins as f32 * TILE + if files > 0 { 34.0 + files as f32 * 48.0 } else { 0.0 }
+}
+
 fn searching(st: &State) -> bool {
     !st.draft(Field::Search).trim().is_empty()
 }
@@ -39,11 +90,9 @@ pub fn size(st: &State, ctx: Ctx) -> (f32, f32) {
         let list = st.results.iter().take(ROWS).map(|h| CARD + h.more.len() as f32 * LINE).fold(list, f32::max);
         return (800.0f32.min(ctx.w - 24.0), PAD + 48.0 + 12.0 + list + 12.0 + 20.0 + PAD);
     }
-    let pins = pinned(st).len().div_ceil(COLS).clamp(1, 3) as f32;
-    let recent = if st.cfg.search.recent { st.recent.len().min(6).div_ceil(2) as f32 } else { 0.0 };
-    // Pins, recent files and the beginning of all apps, so that it is clear there is more below.
-    let apps = if listed(st).is_empty() { 0.0 } else { 34.0 + 2.4 * TILE };
-    let list = 30.0 + pins * TILE + if recent > 0.0 { 34.0 + recent * 48.0 } else { 0.0 } + apps;
+    // A stable panel height keeps the tabs under the pointer while switching.
+    let catalog = if listed(st).is_empty() { 0.0 } else { FILTERS + HEADING + 3.5 * ENTRY };
+    let list = home_height(st, 3) + catalog;
     (640.0, (PAD + 48.0 + 12.0 + list + 10.0 + 40.0 + PAD).min(ctx.h - 24.0))
 }
 
@@ -58,10 +107,20 @@ pub fn draw(ui: &mut Ui) {
     }
     let mut foot = a.cut_bottom(40.0);
     a.cut_bottom(10.0);
-    let list = 30.0
-        + pinned(st).len().div_ceil(COLS).max(1) as f32 * TILE
-        + if recent(st) > 0 { 34.0 + recent(st).div_ceil(2) as f32 * 48.0 } else { 0.0 }
-        + if listed(st).is_empty() { 0.0 } else { 34.0 + listed(st).len().div_ceil(COLS) as f32 * TILE };
+    let groups = groups(st);
+    let selected = category(st);
+    if !groups.is_empty() {
+        let mut tabs = vec![(tr("All").into(), selected.is_none(), Act::Category(None))];
+        for &kind in groups.keys() {
+            tabs.push((label(kind).0.into(), selected == Some(kind), Act::Category(Some(kind))));
+        }
+        ui.segments(a.cut_top(38.0), &tabs);
+        a.cut_top(FILTERS - 38.0);
+    }
+    let mut list = if selected.is_none() { home_height(st, usize::MAX) } else { 0.0 };
+    for group in groups.values().filter(|v| !v.is_empty()) {
+        list += HEADING + group.len().div_ceil(COLUMNS) as f32 * entry_height(selected.is_some(), group.len());
+    }
     ui.out.body = Some((a, list));
 
     let me = foot.cut_left(260.0);
@@ -99,9 +158,8 @@ fn tile(ui: &mut Ui, r: Rect, id: &str) {
     ui.center(&name, rect(q.x + 5.0, q.bottom() - 28.0, q.w - 10.0, 20.0), 12.0, 400, ui.c.text);
 }
 
-pub fn body(ui: &mut Ui) {
+fn home(ui: &mut Ui, a: &mut Rect) {
     let (st, c) = (ui.st, ui.c);
-    let mut a = ui.p.area();
     ui.text(tr("Pinned"), a.cut_top(30.0).inset(6.0, 0.0), 13.0, 600, c.dim);
     let pins = pinned(st);
     if pins.is_empty() {
@@ -125,14 +183,55 @@ pub fn body(ui: &mut Ui) {
             }
         }
     }
-    // The list takes a moment after the start.
-    if !listed(st).is_empty() {
-        ui.text(tr("All apps"), a.cut_top(34.0).inset(6.0, 0.0), 13.0, 600, c.dim);
+}
+
+pub fn body(ui: &mut Ui) {
+    let (st, c) = (ui.st, ui.c);
+    let mut a = ui.p.area();
+    let focused = category(st).is_some();
+    if !focused {
+        home(ui, &mut a);
     }
-    for row in listed(st).chunks(COLS) {
-        for (app, r) in row.iter().zip(a.cut_top(TILE).columns(COLS, 0.0)) {
-            tile(ui, r, &app.id);
+    for (kind, apps) in groups(st).into_iter().filter(|(_, apps)| !apps.is_empty()) {
+        let (title, glyph) = label(kind);
+        let mut h = a.cut_top(HEADING).inset(6.0, 0.0);
+        ui.p.icon(glyph, h.cut_left(18.0), 15.0, c.accent);
+        h.cut_left(8.0);
+        let width = ui.p.measure(title, 13.0, 600) + 10.0;
+        ui.text(title, h.cut_left(width), 13.0, 600, c.text);
+        let count = apps.len().to_string();
+        let badge = h.cut_left(ui.p.measure(&count, 11.5, 600) + 16.0).inset(0.0, 9.0);
+        ui.p.fill(badge, 10.0, c.track);
+        ui.center(&count, badge, 11.5, 600, c.dim);
+        let height = entry_height(focused, apps.len());
+        for row in apps.chunks(COLUMNS) {
+            for (app, cell) in row.iter().zip(a.cut_top(height).columns(COLUMNS, 4.0)) {
+                entry(ui, app, cell, height == LARGE_ENTRY);
+            }
         }
+    }
+}
+
+fn entry(ui: &mut Ui, app: &App, cell: Rect, large: bool) {
+    let mut r = if large { cell.inset(2.0, 4.0) } else { cell.inset(0.0, 2.0) };
+    let spot = ui.spot(r, &app.name, 14.0, Act::Launch(app.id.clone()));
+    spot.alt = Act::Open(What::Menu(Menu::StartApp(app.id.clone())));
+    spot.tip = Some(app.name.clone());
+    if !ui.p.sees(r) {
+        return;
+    }
+    let key = ui.st.cfg.bar.icons.get(&app.id).unwrap_or(&app.id);
+    let icon = IconRef::App(key.clone());
+    if large {
+        ui.card(r);
+        ui.picture(&icon, r.cut_top(70.0).center(48.0, 48.0));
+        ui.p.text(&app.name, r.inset(10.0, 2.0), TextStyle { size: 13.0, weight: 600, align: Align::Center, color: ui.c.text, wrap: true });
+    } else {
+        r.cut_left(7.0);
+        ui.picture(&icon, r.cut_left(32.0).center(30.0, 30.0));
+        r.cut_left(10.0);
+        r.cut_right(6.0);
+        ui.text(&app.name, r, 12.5, 400, ui.c.text);
     }
 }
 
@@ -207,5 +306,28 @@ fn results(ui: &mut Ui, mut a: Rect) {
         ui.p.icon(*gl, r.cut_left(18.0), 14.0, if bad { c.bad } else { c.dim });
         r.cut_left(10.0);
         ui.text(l, r, 13.0, 400, if bad { c.bad } else { c.text });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn pinned_entries_stay_in_their_category_and_empty_filters_fall_back() {
+        let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, french: false, polish: false, accent: None };
+        let mut st = State::new(Default::default(), look);
+        st.cfg.search.all_apps = true;
+        st.cfg.bar.start_pins = Some(vec!["orbit".into()]);
+        st.apps = vec![App { id: "orbit".into(), kind: Category::Game, ..Default::default() }, App { id: "editor".into(), ..Default::default() }];
+        assert!(groups(&st)[&Category::Game].is_empty());
+        assert_eq!(groups(&st)[&Category::App].len(), 1);
+        st.category = Some(Category::Game);
+        assert_eq!(groups(&st)[&Category::Game][0].id, "orbit");
+        assert!(groups(&st)[&Category::App].is_empty());
+        st.apps.remove(0);
+        assert_eq!(category(&st), None);
+        assert_eq!(groups(&st)[&Category::App].len(), 1);
+        st.cfg.search.all_apps = false;
+        assert!(groups(&st).is_empty());
     }
 }

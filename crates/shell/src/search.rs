@@ -4,6 +4,7 @@ use crate::ui::g;
 use smooth_core::i18n::tr;
 use smooth_core::removal::Remove;
 use smooth_core::{calc, quickadd, search};
+use smooth_platform::apps::{App, Kind};
 
 /// Pages of Windows settings people look for, with words they might type.
 const PAGES: &[(&str, &str, char)] = &[
@@ -37,10 +38,17 @@ fn hit(title: &str, sub: &str, icon: IconRef, kind: &'static str, act: Act, scor
     Hit { title: title.into(), sub: sub.into(), icon, act, kind, more: vec![], score }
 }
 
-pub fn app_hit(st: &State, id: &str, score: i32) -> Hit {
-    let key = st.cfg.bar.icons.get(id).cloned().unwrap_or(id.into());
-    let game = id.starts_with("steam:");
-    let mut h = hit(&st.app_name(id), "", IconRef::App(key), if game { tr("Game") } else { tr("App") }, Act::Launch(id.into()), score);
+fn app_hit(st: &State, app: &App, score: i32) -> Hit {
+    let id = &app.id;
+    let key = st.cfg.bar.icons.get(id).unwrap_or(id).clone();
+    let kind = match app.kind {
+        Kind::Game => tr("Game"),
+        Kind::App => tr("App"),
+        Kind::Shortcut => tr("Shortcut"),
+        Kind::Tool => tr("Tool"),
+        Kind::Other => tr("Other"),
+    };
+    let mut h = hit(&app.name, "", IconRef::App(key), kind, Act::Launch(id.clone()), score);
     h.more = with_app(st, id).concat();
     h
 }
@@ -49,7 +57,7 @@ pub fn place(st: &State, id: &str) -> Option<(char, &'static str, Act)> {
     let a = st.app(id);
     let act = match a {
         // A pinned program goes by its path.
-        None if id.contains(":\\") => Act::Reveal(id.into()),
+        _ if id.contains(":\\") => Act::Reveal(id.into()),
         Some(a) if a.target.contains(":\\") => Act::Reveal(a.target.clone()),
         Some(a) if !a.place.is_empty() => Act::Url(a.place.clone()),
         _ => return None,
@@ -59,7 +67,7 @@ pub fn place(st: &State, id: &str) -> Option<(char, &'static str, Act)> {
 /// What else can be done with an app: to run it, to have it at hand, to be rid of it.
 pub fn with_app(st: &State, id: &str) -> [Vec<(char, &'static str, Act)>; 3] {
     let mut run = vec![];
-    if !id.starts_with("steam:") {
+    if !id.starts_with("steam:") && !st.app(id).is_some_and(|a| a.kind == Kind::Shortcut) && !id.to_lowercase().ends_with(".url") {
         run.push((g::SHIELD, tr("Run as administrator"), Act::Admin(id.into())));
     }
     run.extend(place(st, id));
@@ -118,7 +126,7 @@ pub fn results(st: &State, query: &str) -> Vec<Hit> {
         if let Some(s) = search::score(q, &a.name) {
             // Something already open or pinned is more likely to be meant.
             let known = st.tasks.iter().any(|t| t.id == a.id) as i32 * 25;
-            v.push(app_hit(st, &a.id, s + known));
+            v.push(app_hit(st, a, s + known));
         }
     }
     let commands: [(&'static str, char, Act); 13] = [
@@ -186,6 +194,18 @@ mod tests {
         let mut st = State::new(Default::default(), look);
         st.apps = ["Notepad", "Notion", "Steam", "Calculator"].iter().map(|n| smooth_platform::apps::App { id: n.to_lowercase(), name: n.to_string(), ..Default::default() }).collect();
         st
+    }
+    #[test]
+    fn search_keeps_all_categories_and_the_original_launch_id() {
+        let mut st = state();
+        st.apps[0].kind = Kind::Shortcut;
+        st.apps[1].kind = Kind::Game;
+        st.category = Some(Kind::Game);
+        let hits = results(&st, "notep");
+        assert_eq!(hits[0].kind, tr("Shortcut"));
+        assert!(matches!(&hits[0].act, Act::Launch(id) if id=="notepad"));
+        assert!(!hits[0].more.iter().any(|m| matches!(m.2, Act::Admin(_))));
+        assert_eq!(results(&st, "notion")[0].kind, tr("Game"));
     }
     #[test]
     fn the_obvious_answer_comes_first() {

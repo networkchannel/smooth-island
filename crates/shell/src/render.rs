@@ -29,6 +29,7 @@ use windows::Win32::System::WinRT::*;
 
 /// `what out.png [light] [pl] [scale=1.5] [wall=picture.jpg] [accent=#rrggbb]`; with an accent the
 /// picture is used as it is, so that several views can be put back into one scene.
+/// For the bar or a pill, add island=full|rest|compact|tucked, privacy, or bg=#rrggbb.
 pub fn run(args: &[String]) -> Result<()> {
     unsafe {
         RoInitialize(RO_INIT_SINGLETHREADED)?;
@@ -69,10 +70,30 @@ pub fn run(args: &[String]) -> Result<()> {
             eprintln!("unknown view: {name}");
             std::process::exit(2);
         };
+        if let Some(mode) = val("island").filter(|_| name == "bar" || name.starts_with("pill-")) {
+            st.cfg.bar.dynamic_island = true;
+            if name == "bar" {
+                st.code = None;
+                st.cfg.bar.order = vec![Island::Disk, Island::Cpu, Island::Memory, Island::Apps, Island::Status, Island::Ai];
+            }
+            st.islands.entry(1).or_default().mode = match mode {
+                "tucked" => IslandMode::Tucked,
+                "compact" => IslandMode::Compact,
+                "rest" => IslandMode::Rest,
+                _ => IslandMode::Full,
+            };
+            if name != "pill-next" {
+                st.events.clear();
+            }
+            if has("privacy") {
+                st.in_use.camera.push("Camera".into());
+                st.in_use.microphone.push("Microphone".into());
+            }
+        }
         let out = args.get(1).cloned().unwrap_or("out.png".into());
         // The first pass finds out which pictures are needed.
         for _ in 0..2 {
-            let (w, h, px) = paint(&gfx, &st, &list, scale)?;
+            let (w, h, px) = paint(&gfx, &st, &list, scale, val("bg").and_then(Color::parse))?;
             let wanted: Vec<String> = st.wanted.borrow_mut().drain().collect();
             for k in wanted {
                 let i = crate::icons::load(&k, None).map(|p| Bitmap::new(p.w, p.h, p.bgra));
@@ -99,7 +120,18 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             st.tab = Tab::Notes;
             What::Home
         }
-        "start" => What::Start,
+        "start" | "start-games" => {
+            use os::apps::Kind;
+            for i in [0, 4, 7] {
+                st.apps[i].kind = Kind::Tool;
+            }
+            for (name, kind) in [("Aurora", Kind::Game), ("Circuit • Édition anniversaire", Kind::Game), ("Orbit", Kind::Game), ("Studio", Kind::Shortcut), ("Support", Kind::Other)] {
+                st.apps.push(os::apps::App { id: name.into(), name: name.into(), kind, ..Default::default() });
+            }
+            st.apps.sort_by(|a, b| a.name.cmp(&b.name));
+            st.category = (name == "start-games").then_some(Kind::Game);
+            What::Start
+        }
         "search" => {
             st.drafts.insert(Field::Search, TextBox::new("no"));
             st.field = Some(Field::Search);
@@ -391,7 +423,14 @@ fn agent(title: &str, phase: Phase) -> Agent {
     Agent { id: title.into(), title: title.into(), project: "Notes".into(), run: String::new(), phase }
 }
 
-fn glass(p: &mut Painter, st: &State, r: Rect, radius: f32) {
+fn glass(p: &mut Painter, st: &State, what: &What, r: Rect) {
+    let radius = views::radius(what, r.h);
+    if let What::Island(i) = what {
+        let (colors, rim) = smooth_compose::glass::bar_colors(&st.pal, *i == Island::Pill && st.cfg.bar.dynamic_island);
+        p.fill_gradient(r, radius, &[(0.0, colors[0]), (0.36, colors[1]), (1.0, colors[2])], false);
+        p.stroke(r, radius, 1.0, rim[1]);
+        return;
+    }
     for i in (1..=14).rev() {
         let g = i as f32 * 1.6;
         p.fill(rect(r.x - g, r.y - g + 5.0, r.w + 2.0 * g, r.h + 2.0 * g), radius + g, Color::BLACK.alpha(if st.pal.dark { 0.018 } else { 0.007 }));
@@ -410,13 +449,16 @@ pub fn view(p: &mut Painter, st: &State, ctx: Ctx, w: &What, r: Rect) -> Out {
         if let Some((r, q)) = out.ring {
             p.stroke(r, q, 2.0, st.pal.accent);
         }
-        for s in &out.sprites {
+        // The live compositor inserts indicators behind the icon layers.
+        for s in out.sprites.iter().rev().filter(|s| matches!(s.draw, Drawn::Dot(_))).chain(out.sprites.iter().filter(|s| !matches!(s.draw, Drawn::Dot(_)))) {
             draw_sprite(p, &st.pal, &s.draw, s.r);
         }
         if let Some((r, c)) = out.wave {
             for i in 0..5 {
                 let h = r.h * [0.45, 0.8, 1.0, 0.6, 0.3][i];
-                p.fill(rect(r.x + i as f32 * 5.6, r.cy() - h / 2.0, 3.4, h), 1.7, c);
+                let step = r.w / 5.0;
+                let width = step * 0.62;
+                p.fill(rect(r.x + (i as f32 + 0.5) * step - width / 2.0, r.cy() - h / 2.0, width, h), width / 2.0, c);
             }
         }
         if let Some((r, t, s)) = &out.marquee {
@@ -446,11 +488,11 @@ pub fn view(p: &mut Painter, st: &State, ctx: Ctx, w: &What, r: Rect) -> Out {
     });
     out
 }
-fn paint(gfx: &Rc<Gfx>, st: &State, list: &[What], scale: f32) -> Result<(u32, u32, Vec<u8>)> {
+fn paint(gfx: &Rc<Gfx>, st: &State, list: &[What], scale: f32, background: Option<Color>) -> Result<(u32, u32, Vec<u8>)> {
     let sh = &gfx.shared;
     let mut ctx = Ctx { apps: 10, monitor: 1, w: 1920.0, h: 1080.0 };
     let (w, h) = match list.first() {
-        None => (1920.0, 130.0),
+        None => (1920.0, if st.cfg.bar.dynamic_island { 164.0 } else { 130.0 }),
         Some(x) => {
             let s = views::size(st, sh, ctx, x);
             (s.0 + 80.0, s.1 + 80.0)
@@ -458,23 +500,24 @@ fn paint(gfx: &Rc<Gfx>, st: &State, list: &[What], scale: f32) -> Result<(u32, u
     };
     let (pw, ph) = ((w * scale) as u32, (h * scale) as u32);
     let px = gfx.offscreen(pw, ph, scale, |p| {
-        match &st.wallpaper {
-            Some(b) => p.image(b, p.area(), 0.0, 1.0),
-            None => p.fill_gradient(p.area(), 0.0, &[(0.0, rgb(0x3a4a7a)), (1.0, rgb(0xb0688c))], true),
+        match (background, &st.wallpaper) {
+            (Some(bg), _) => p.fill(p.area(), 0.0, bg),
+            (_, Some(b)) => p.image(b, p.area(), 0.0, 1.0),
+            _ => p.fill_gradient(p.area(), 0.0, &[(0.0, rgb(0x3a4a7a)), (1.0, rgb(0xb0688c))], true),
         }
         match list.first() {
             None => {
                 let all = layout::islands(st, sh, &mut ctx, None);
                 for (i, r) in all {
-                    let r = r.offset(0.0, h - ctx.h);
+                    let r = if crate::overlay::is_top(st, i) { r } else { r.offset(0.0, h - ctx.h) };
                     let what = What::Island(i);
-                    glass(p, st, r, views::radius(&what, r.h));
+                    glass(p, st, &what, r);
                     view(p, st, ctx, &what, r);
                 }
             }
             Some(x) => {
                 let r = rect(40.0, 40.0, w - 80.0, h - 80.0);
-                glass(p, st, r, views::radius(x, r.h));
+                glass(p, st, x, r);
                 view(p, st, ctx, x, r);
             }
         }

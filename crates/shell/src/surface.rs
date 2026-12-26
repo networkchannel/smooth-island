@@ -209,6 +209,33 @@ struct Live {
     pic: Option<(ContainerVisual, Layer)>,
     dot: Option<Frame>,
     zoomed: bool,
+    /// Last target in physical pixels. An unrelated repaint must not restart
+    /// the springs for icons already travelling to the same position.
+    target: Option<(f32, f32)>,
+}
+impl Live {
+    fn place(&mut self, r: Rect, lift: f32, zoom: bool, motion: Motion) -> Result<()> {
+        let Some((holder, _)) = &self.pic else { return Ok(()) };
+        let target = (r.x, r.y + lift);
+        let feedback = self.zoomed != zoom;
+        if feedback {
+            scale(holder, None, if zoom { GROWTH } else { 1.0 }, motion.feedback(), Duration::ZERO)?;
+            self.zoomed = zoom;
+        }
+        match self.target {
+            None => glide(holder, target.0, target.1, None)?,
+            Some((x, y)) => {
+                if x != target.0 {
+                    go(holder, h!("Offset.X"), None, target.0, motion.bar_slide(), Duration::ZERO)?;
+                }
+                if y != target.1 {
+                    go(holder, h!("Offset.Y"), None, target.1, if feedback { motion.feedback() } else { motion.bar_slide() }, Duration::ZERO)?;
+                }
+            }
+        }
+        self.target = Some(target);
+        Ok(())
+    }
 }
 
 /// What can happen to a picture.
@@ -221,8 +248,8 @@ pub enum Poke {
     Dip,
 }
 /// How far a hop goes when something opens, and when it only comes to the front.
-pub const LEAP: f32 = 7.0;
-pub const STEP: f32 = 4.0;
+pub const LEAP: f32 = 6.0;
+pub const STEP: f32 = 3.0;
 
 /// One content of the glass. Another panel is a new page fading in; another list under the
 /// same chrome keeps this page and cross-fades only the list.
@@ -445,7 +472,7 @@ impl Page {
             let r = px(s.r, k);
             let was = old.remove(&s.key);
             let fresh = was.is_none();
-            let mut live = was.unwrap_or(Live { sprite: s.clone(), pic: None, dot: None, zoomed: false });
+            let mut live = was.unwrap_or(Live { sprite: s.clone(), pic: None, dot: None, zoomed: false, target: None });
             let q = r.h / 2.0;
             match &s.draw {
                 Drawn::Dot(col) => {
@@ -458,7 +485,7 @@ impl Page {
                     if live.sprite.draw != s.draw {
                         d.color(cx.gfx, *col)?;
                     }
-                    d.go(r, q, cx.motion.follow(), cx.motion.content_in())?;
+                    d.go(r, q, cx.motion.bar_slide(), cx.motion.content_in())?;
                 }
                 _ => {
                     let changed = live.sprite.draw != s.draw || live.sprite.r.w != s.r.w;
@@ -480,26 +507,21 @@ impl Page {
                         l.visual.SetSize(Vector2 { X: r.w, Y: r.h })?;
                         holder.SetSize(Vector2 { X: r.w, Y: r.h })?;
                     }
-                    if fresh {
+                    if fresh || changed {
                         // It stands on the edge of the screen; the mark turns around its middle.
                         let ground = if s.draw == Drawn::Mark { r.h / 2.0 } else { self.ground(cx, r.h) };
                         l.visual.SetCenterPoint(Vector3 { X: r.w / 2.0, Y: ground, Z: 0.0 })?;
                     }
-                    if fresh && s.magnify {
+                    if (fresh || changed) && s.magnify {
                         holder.SetCenterPoint(Vector3 { X: r.w / 2.0, Y: r.h / 2.0, Z: 0.0 })?;
-                    }
-                    let want_zoom = s.magnify && cx.st.cfg.bar.magnify && !cx.motion.reduced && self.hovered_sprite.as_deref() == Some(&s.key) && self.held.as_deref() != Some(&s.key);
-                    let lift = if want_zoom { self.sprite_lift(cx) } else { 0.0 };
-                    if live.zoomed != want_zoom {
-                        live.zoomed = want_zoom;
-                        scale(holder, None, if want_zoom { GROWTH } else { 1.0 }, cx.motion.feedback(), Duration::ZERO)?;
-                    }
-                    if self.held.as_deref() != Some(&s.key) {
-                        glide(holder, r.x, r.y + lift, cx.motion.follow().filter(|_| !fresh))?;
                     }
                     if fresh && !first {
                         fade(holder, Some(0.0), 1.0, cx.motion.content_in(), Duration::ZERO)?;
-                        scale(&l.visual, Some(0.75), 1.0, cx.motion.follow(), Duration::ZERO)?;
+                        scale(&l.visual, Some(0.90), 1.0, cx.motion.bar_slide(), Duration::ZERO)?;
+                    }
+                    if self.held.as_deref() != Some(&s.key) {
+                        let zoom = s.magnify && cx.st.cfg.bar.magnify && !cx.motion.reduced && self.hovered_sprite.as_deref() == Some(&s.key);
+                        live.place(r, if zoom { self.sprite_lift(cx) } else { 0.0 }, zoom, cx.motion)?;
                     }
                 }
             }
@@ -513,7 +535,9 @@ impl Page {
         for (_, l) in old {
             let v: Visual = match (&l.pic, &l.dot) {
                 (Some((holder, l)), _) => {
-                    zoom(&l.visual, None, 0.4, out)?;
+                    if !out.is_zero() {
+                        zoom(&l.visual, None, 0.85, out)?;
+                    }
                     holder.cast()?
                 }
                 (_, Some(d)) => d.visual.cast()?,
@@ -526,9 +550,14 @@ impl Page {
         Ok(())
     }
     /// Put a held sprite under the pointer.
-    pub fn carry(&self, key: &str, x: f32, k: f32) -> Result<()> {
-        if let Some((l, s)) = self.sprites.get(key).and_then(|l| Some((l.pic.as_ref()?, &l.sprite))) {
-            glide(&l.0, ((x - s.r.w / 2.0) * k).round(), (s.r.y * k).round(), None)?;
+    pub fn carry(&mut self, key: &str, x: f32, k: f32) -> Result<()> {
+        if let Some(live) = self.sprites.get_mut(key) {
+            if let Some((holder, _)) = &live.pic {
+                let r = live.sprite.r;
+                let target = (((x - r.w / 2.0) * k).round(), (r.y * k).round());
+                glide(holder, target.0, target.1, None)?;
+                live.target = Some(target);
+            }
         }
         Ok(())
     }
@@ -552,7 +581,7 @@ impl Page {
         let v: Visual = l.visual.cast()?;
         match p {
             _ if cx.motion.reduced => Ok(()),
-            Poke::Down => scale(&v, None, 0.90, cx.motion.feedback(), Duration::ZERO),
+            Poke::Down => scale(&v, None, 0.94, cx.motion.feedback(), Duration::ZERO),
             Poke::Up => scale(&v, None, 1.0, cx.motion.follow(), Duration::ZERO),
             Poke::Hop(_) if cx.motion.hop().is_zero() => scale(&v, None, 1.0, cx.motion.follow(), Duration::ZERO),
             // A smaller hop takes less time.
@@ -661,29 +690,13 @@ impl Page {
         if next_sprite != self.hovered_sprite {
             let prev = self.hovered_sprite.take();
             let lift = self.sprite_lift(cx);
-            let on = cx.motion.feedback();
-            if let Some(key) = prev {
-                if let Some(live) = self.sprites.get_mut(&key) {
-                    if live.zoomed {
-                        live.zoomed = false;
-                        if let Some((holder, _)) = &live.pic {
-                            scale(holder, None, 1.0, on, Duration::ZERO)?;
-                            if self.held.as_deref() != Some(&key) {
-                                go(holder, h!("Offset.Y"), None, px(live.sprite.r, k).y, on, Duration::ZERO)?;
-                            }
-                        }
-                    }
+            for key in prev.iter().chain(next_sprite.iter()) {
+                if self.held.as_ref() == Some(key) {
+                    continue;
                 }
-            }
-            if let Some(key) = &next_sprite {
-                if cx.st.cfg.bar.magnify && !cx.motion.reduced && self.held.as_deref() != Some(key.as_str()) {
-                    if let Some(live) = self.sprites.get_mut(key) {
-                        live.zoomed = true;
-                        if let Some((holder, _)) = &live.pic {
-                            scale(holder, None, GROWTH, on, Duration::ZERO)?;
-                            go(holder, h!("Offset.Y"), None, px(live.sprite.r, k).y + lift, on, Duration::ZERO)?;
-                        }
-                    }
+                if let Some(live) = self.sprites.get_mut(key) {
+                    let zoom = next_sprite.as_ref() == Some(key) && cx.st.cfg.bar.magnify && !cx.motion.reduced;
+                    live.place(px(live.sprite.r, k), if zoom { lift } else { 0.0 }, zoom, cx.motion)?;
                 }
             }
             self.hovered_sprite = next_sprite;
@@ -776,12 +789,12 @@ impl Page {
         }
     }
 
-    fn leave(&self, time: Duration, anchor: (f32, f32)) -> Result<()> {
+    fn leave(&self, time: Duration, anchor: (f32, f32), to: f32) -> Result<()> {
         for v in [&self.root, &self.above] {
             fade(v, None, 0.0, time, Duration::ZERO)?;
             if !time.is_zero() {
                 v.SetCenterPoint(Vector3 { X: self.size.w * anchor.0, Y: self.size.h * anchor.1, Z: 0.0 })?;
-                zoom(v, None, 0.91, time)?;
+                zoom(v, None, to, time)?;
             }
         }
         Ok(())
@@ -823,7 +836,7 @@ impl Surface {
         }
         glass.style(style, &cx.st.pal)?;
         glass.set_anchor(anchor.0, anchor.1)?;
-        let mut s = Surface { what: what.clone(), key: views::key(cx.st, what), swapped: false, page: Page::new(cx, &glass)?, glass, old: vec![], rect: r };
+        let mut s = Surface { what: what.clone(), key: views::key(cx.st, cx.ctx.monitor, what), swapped: false, page: Page::new(cx, &glass)?, glass, old: vec![], rect: r };
         s.glass.move_to(s.shape(cx, r), None)?;
         s.page.paint(cx, &s.glass, what, r, false)?;
         Ok(s)
@@ -833,12 +846,16 @@ impl Surface {
     }
     /// Show `what` at `r`. Paints only when `dirty` touches what is shown.
     pub fn update(&mut self, cx: &Cx, what: &What, r: Rect, dirty: u32, spring: Option<Spring>) -> Result<()> {
-        let key = views::key(cx.st, what);
+        let key = views::key(cx.st, cx.ctx.monitor, what);
         let mut change = views::change(&self.key, &key);
         let other = self.what != *what;
+        let morph = !other && cx.st.cfg.bar.dynamic_island && matches!(what, What::Island(smooth_core::config::Island::Pill));
         if change == views::Change::InPlace && other && !views::flows(&self.what, what) {
             change = views::Change::Page;
         }
+        let was_h = self.rect.h;
+        // Same size: the new content still takes over with a small breath.
+        let island = |k: f32| if (k - 1.0).abs() < 0.05 { 0.93 } else { k.clamp(0.60, 1.35) };
         self.what = what.clone();
         let sized = (px(r, cx.scale).w, px(r, cx.scale).h) != (self.page.size.w, self.page.size.h);
         if change == views::Change::Content {
@@ -867,13 +884,14 @@ impl Surface {
                 let in_spring = spring.or(cx.motion.panel());
                 for v in [&next.root, &next.above] {
                     fade(v, Some(0.0), 1.0, into, out.mul_f32(0.42))?;
-                    // It opens up together with the glass.
+                    // It opens up together with the glass. In the island it starts at the size of
+                    // what was there, so both grow as one thing.
                     v.SetCenterPoint(Vector3 { X: next.size.w * ax, Y: next.size.h * ay, Z: 0.0 })?;
-                    scale(v, Some(0.90), 1.0, in_spring, Duration::ZERO)?;
+                    scale(v, Some(if morph { island(was_h / r.h.max(1.0)) } else { 0.90 }), 1.0, in_spring, Duration::ZERO)?;
                 }
             }
             let was = std::mem::replace(&mut self.page, next);
-            was.leave(out, (ax, ay))?;
+            was.leave(out, (ax, ay), if morph { island(r.h / was_h.max(1.0)) } else { 0.91 })?;
             self.old.push((was, Instant::now() + out));
         } else if sized || other || dirty & views::topics(what) != 0 {
             self.page.paint(cx, &self.glass, what, r, false)?;

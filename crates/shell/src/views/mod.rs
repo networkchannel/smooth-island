@@ -129,21 +129,20 @@ pub fn change(old: &Key, new: &Key) -> Change {
     }
 }
 
-pub fn key(st: &State, w: &What) -> Key {
+pub fn key(st: &State, monitor: isize, w: &What) -> Key {
     use smooth_core::config::Island as I;
     let (shell, content) = match w {
         What::Island(I::Pill) => (
             if st.cfg.bar.dynamic_island {
-                let mode = st.island_visual();
+                let mode = st.island_visual(monitor);
                 match mode {
-                    IslandMode::Tucked => {
-                        format!("Tucked:{}:{}:{}:{}", st.track.as_ref().is_some_and(|t| t.playing), st.timer.is_some(), !st.in_use.microphone.is_empty(), !st.in_use.camera.is_empty())
-                    }
+                    // The same strip updates in place, including its privacy lights.
+                    IslandMode::Tucked => "Tucked".into(),
                     _ => match st.pill() {
                         Pill::Media => format!("{mode:?}:m{}", st.track.as_ref().map_or("", |t| t.title.as_str())),
                         Pill::Shot => format!("{mode:?}:s{}", st.shot.map_or(0, |s| s.id)),
                         Pill::Toast => st.toast.as_ref().map_or(String::new(), |t| format!("{mode:?}:t{}{}", t.note.id, t.note.title)),
-                        Pill::Idle => format!("{mode:?}:di:{}:{}:{}", !st.in_use.microphone.is_empty(), !st.in_use.camera.is_empty(), st.battery.is_some_and(|b| b.charging || b.percent <= 20)),
+                        Pill::Idle => format!("{mode:?}:di:{}", st.battery.is_some_and(|b| b.charging || b.percent <= 20)),
                         p => format!("{mode:?}:{p:?}"),
                     },
                 }
@@ -161,7 +160,7 @@ pub fn key(st: &State, w: &What) -> Key {
         What::Home => ("home".into(), format!("{:?}", st.tab)),
         What::Clips => ("clips".into(), format!("{:?}", st.sort)),
         // The results are chrome, not a list, and the panel changes size: a page change.
-        What::Start => (format!("start{}", st.draft(Field::Search).is_empty()), String::new()),
+        What::Start => (format!("start{}", st.draft(Field::Search).trim().is_empty()), format!("{:?}", start::category(st))),
         What::Update => (format!("update{:?}", std::mem::discriminant(&st.update.stage)), String::new()),
         What::Settings(p) => ("settings".into(), format!("{p:?}")),
         w => (format!("{w:?}"), String::new()),
@@ -202,6 +201,7 @@ fn swatch(t: &str) -> Option<smooth_core::color::Color> {
 /// Corner radius of the glass.
 pub fn radius(w: &What, h: f32) -> f32 {
     match w {
+        What::Island(smooth_core::config::Island::Pill) => (h / 2.0).min(32.0),
         What::Island(_) => (h / 2.0).min(24.0),
         What::Menu(_) => 18.0,
         What::Carried(_) => 15.0,
@@ -258,18 +258,18 @@ mod tests {
     fn only_the_list_changes_under_the_same_chrome() {
         let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, french: false, polish: false, accent: None };
         let mut st = State::new(Default::default(), look);
-        let home = key(&st, &What::Home);
+        let home = key(&st, 0, &What::Home);
         st.tab = Tab::Todo;
-        let todo = key(&st, &What::Home);
+        let todo = key(&st, 0, &What::Home);
         assert_eq!(change(&home, &todo), Change::Content);
         st.month = true;
-        assert_eq!(change(&todo, &key(&st, &What::Home)), Change::InPlace);
-        assert_eq!(change(&key(&st, &What::Settings(Page::General)), &key(&st, &What::Settings(Page::Look))), Change::Content);
-        let clips = key(&st, &What::Clips);
+        assert_eq!(change(&todo, &key(&st, 0, &What::Home)), Change::InPlace);
+        assert_eq!(change(&key(&st, 0, &What::Settings(Page::General)), &key(&st, 0, &What::Settings(Page::Look))), Change::Content);
+        let clips = key(&st, 0, &What::Clips);
         st.sort = smooth_core::stash::Sort::Pictures;
-        assert_eq!(change(&clips, &key(&st, &What::Clips)), Change::Content);
-        assert_eq!(change(&key(&st, &What::Quick(Quick::Main)), &key(&st, &What::Quick(Quick::Wifi))), Change::Page);
-        assert_eq!(change(&key(&st, &What::Welcome(0)), &key(&st, &What::Welcome(1))), Change::Page);
-        assert_eq!(change(&home, &key(&st, &What::Settings(Page::General))), Change::Page);
+        assert_eq!(change(&clips, &key(&st, 0, &What::Clips)), Change::Content);
+        assert_eq!(change(&key(&st, 0, &What::Quick(Quick::Main)), &key(&st, 0, &What::Quick(Quick::Wifi))), Change::Page);
+        assert_eq!(change(&key(&st, 0, &What::Welcome(0)), &key(&st, 0, &What::Welcome(1))), Change::Page);
+        assert_eq!(change(&home, &key(&st, 0, &What::Settings(Page::General))), Change::Page);
     }
 }

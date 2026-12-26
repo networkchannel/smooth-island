@@ -123,8 +123,15 @@ pub struct Wave {
     pub visual: ShapeVisual,
     props: CompositionPropertySet,
     shapes: Vec<CompositionSpriteShape>,
+    easing: LinearEasingFunction,
+    targets: Cell<[f32; 5]>,
+    range: f32,
 }
 const BAR: [&HSTRING; 5] = [h!("a"), h!("b"), h!("c"), h!("d"), h!("e")];
+
+fn level_changed(last: f32, next: f32, range: f32) -> bool {
+    last != next && (next == 0.0 || (last - next).abs() * range >= 0.25)
+}
 
 impl Wave {
     pub fn new(gfx: &Gfx, r: Rect, col: Color) -> Result<Wave> {
@@ -151,7 +158,7 @@ impl Wave {
             visual.Shapes()?.Append(&s)?;
             shapes.push(s);
         }
-        let w = Wave { visual, props, shapes };
+        let w = Wave { visual, props, shapes, easing: c.CreateLinearEasingFunction()?, targets: Cell::new([0.0; 5]), range: (r.h - w).max(0.0) };
         w.color(gfx, col)?;
         Ok(w)
     }
@@ -161,13 +168,21 @@ impl Wave {
     }
     /// Loudness of each bar, 0–1; it is reached in `time`.
     pub fn set(&self, levels: &[f32; 5], time: Duration) -> Result<()> {
+        let mut targets = self.targets.get();
         let c = self.props.Compositor()?;
-        for (n, v) in BAR.iter().zip(levels) {
+        for (i, n) in BAR.iter().enumerate() {
+            let v = levels[i].clamp(0.0, 1.0);
+            // Keep the last submitted target, so small changes accumulate.
+            if !level_changed(targets[i], v, self.range) {
+                continue;
+            }
             let a = c.CreateScalarKeyFrameAnimation()?;
-            a.InsertKeyFrameWithEasingFunction(1.0, v.clamp(0.0, 1.0), &c.CreateLinearEasingFunction()?)?;
+            a.InsertKeyFrameWithEasingFunction(1.0, v, &self.easing)?;
             a.SetDuration(span(time))?;
             self.props.StartAnimation(n, &a)?;
+            targets[i] = v;
         }
+        self.targets.set(targets);
         Ok(())
     }
 }
@@ -305,5 +320,18 @@ impl Lens {
         a.InsertKeyFrame(1.0, k)?;
         a.SetDuration(span(time.max(Duration::from_millis(1))))?;
         self.props.StartAnimation(h!("k"), &a)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn quiet_wave_skips_fractional_updates_but_returns_to_zero() {
+        use super::level_changed;
+        assert!(!level_changed(0.0, 0.0, 10.0));
+        assert!(!level_changed(0.5, 0.51, 10.0));
+        assert!(level_changed(0.5, 0.54, 10.0));
+        assert!(level_changed(0.01, 0.0, 10.0));
+        assert!(level_changed(0.5, 0.51, 36.0));
     }
 }

@@ -33,6 +33,8 @@ pub enum Msg {
     Notes(os::notify::Event),
     Tray(os::tray::Event),
     Windows(os::wins::Change),
+    /// How much room there is behind the Dynamic Island, by screen; the number of the question.
+    Behind(u64, Vec<(isize, Option<os::behind::Strip>)>),
     Stats(os::stats::Stats, Option<Vec<os::stats::Process>>),
     Copied(Copied),
     /// The pointer moves with something dragged out of the stash.
@@ -99,6 +101,26 @@ impl Link {
         let me = Mutex::new(self.clone());
         Arc::new(move |v| me.lock().unwrap().send(wrap(v)))
     }
+}
+
+/// Where to look behind the Dynamic Island: the screen, the place, the windows from front to back.
+pub type Peeks = Vec<(isize, os::behind::Zone, Vec<isize>)>;
+
+/// Looks behind the island. A window may take a moment to hand over its picture, and no animation waits for it.
+pub fn behind(link: &Link) -> Sender<(u64, Peeks)> {
+    let (tx, rx) = channel::<(u64, Peeks)>();
+    let link = link.clone();
+    thread("behind", move || {
+        while let Ok(mut job) = rx.recv() {
+            // Only the latest question matters.
+            while let Ok(next) = rx.try_recv() {
+                job = next;
+            }
+            let found = job.1.iter().map(|(id, zone, windows)| (*id, os::behind::look(windows, *id, *zone))).collect();
+            link.send(Msg::Behind(job.0, found));
+        }
+    });
+    tx
 }
 
 /// Loads pictures. Windows takes some 35 ms for one icon of a store app, hence several threads.
@@ -211,20 +233,13 @@ pub fn stats(link: &Link) -> Sender<Option<bool>> {
 }
 
 static APPS: AtomicU64 = AtomicU64::new(0);
-pub fn apps(link: &Link) {
+pub fn apps(link: &Link, games: Vec<String>) {
     let link = link.clone();
     let turn = APPS.fetch_add(1, SeqCst) + 1;
     thread("apps", move || {
         // Quick to read, so the bar does not wait for the list of apps to have its pins.
         link.send(Msg::Pins(os::apps::taskbar_pins()));
-        let mut v = os::apps::installed();
-        for g in os::apps::steam() {
-            // Steam puts shortcuts of its own into the Start menu.
-            if !v.iter().any(|a| a.name == g.name) {
-                v.push(g);
-            }
-        }
-        v.sort_by_key(|a| a.name.chars().flat_map(|c| smooth_core::search::fold(c).to_lowercase()).collect::<String>());
+        let v = os::apps::catalog(&games);
         // A newer scan has started in the meantime.
         if APPS.load(SeqCst) == turn {
             link.send(Msg::Apps(v));

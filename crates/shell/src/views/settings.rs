@@ -235,8 +235,8 @@ fn rows(l: &mut List, p: Page) {
             l.section(tr("Position"));
             l.pick(tr("Place on the screen"), "", picks!(cfg.bar.edge, bar.edge; tr("Bottom") => Edge::Bottom, tr("Top") => Edge::Top));
             l.toggle(tr("Dynamic Island"), tr("Floating capsule at the top center under the camera"), cfg.bar.dynamic_island, |c| c.bar.dynamic_island ^= true);
-            if cfg.bar.dynamic_island {
-                l.toggle(tr("Adapt to the active window"), tr("Tuck on browsers and editors, compact in title bars"), cfg.bar.adaptive_island, |c| c.bar.adaptive_island ^= true);
+            if cfg.bar.dynamic_island && cfg.bar.edge == Edge::Bottom {
+                l.toggle(tr("Adapt to the active window"), tr("Rest the pointer at the top center to expand over tabs"), cfg.bar.adaptive_island, |c| c.bar.adaptive_island ^= true);
             }
             l.toggle(tr("On every screen"), "", cfg.bar.all_screens, |c| c.bar.all_screens ^= true);
             if cfg.bar.all_screens {

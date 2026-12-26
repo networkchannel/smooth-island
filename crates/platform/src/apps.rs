@@ -17,11 +17,15 @@ use windows::Win32::System::Threading::{CreateEventW, WaitForMultipleObjects, IN
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::{DestroyIcon, HICON};
 
+mod catalog;
+pub use catalog::{catalog, Kind};
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct App {
     /// The name Windows knows it by, valid under `shell:AppsFolder`; a `steam:` link for games.
     pub id: String,
     pub name: String,
+    pub kind: Kind,
     /// The program behind the shortcut, if there is one.
     pub target: String,
     /// The folder of a package or a game.
@@ -79,20 +83,23 @@ pub fn installed() -> Vec<App> {
                     a.place = get(&PACKAGE_PLACE);
                     a.remove = removable(get(&PACKAGE_NAME));
                 }
-                out.push((a, !get(&PKEY_Link_Arguments).is_empty()));
+                let args = get(&PKEY_Link_Arguments);
+                a.kind = catalog::classify(&a, &args);
+                out.push((a, !args.is_empty()));
             }
             Ok(out)
         }
     };
     let mut v = own_targets(read().unwrap_or_default());
-    // Manuals and web links next to programs only get in the way.
-    v.retain(|a| {
-        let t = a.target.to_lowercase();
-        !(t.starts_with("http") || a.id.starts_with("http") || [".url", ".chm", ".txt", ".pdf", ".html", ".htm", ".rtf"].iter().any(|e| t.ends_with(e)))
-    });
+    // Keep the original AppsFolder launch id. A document or a command shortcut does
+    // not own its host program and must never offer to uninstall it.
+    for a in v.iter_mut().filter(|a| a.kind == Kind::Shortcut) {
+        a.target.clear();
+        a.remove = Remove::No;
+    }
     let entries = Entries::new(entries());
     let windows = std::env::var("SystemRoot").unwrap_or_default().to_lowercase() + "\\";
-    for a in v.iter_mut().filter(|a| !a.id.contains('!')) {
+    for a in v.iter_mut().filter(|a| !a.id.contains('!') && a.kind != Kind::Shortcut) {
         // What only starts a part of Windows can still have been installed.
         let own = a.target.get(1..3) == Some(":\\") && !a.target.to_lowercase().starts_with(&windows);
         a.remove = match (a.id.strip_prefix(STEAM), entries.find(&a.name, if own { &a.target } else { "" })) {
@@ -203,7 +210,7 @@ pub fn steam() -> Vec<App> {
                 let remove = Remove::Steam(id.to_string());
                 let id = format!("{STEAM}{id}");
                 if !name.starts_with("Steamworks") && !out.iter().any(|a| a.id == id) {
-                    out.push(App { id, name: name.to_string(), place, remove, ..Default::default() });
+                    out.push(App { id, name: name.to_string(), place, remove, kind: Kind::Game, ..Default::default() });
                 }
             }
         }
@@ -305,7 +312,7 @@ fn steam_icon(app: &str, px: i32) -> Option<Pixels> {
 }
 
 pub fn launch(id: &str, admin: bool) -> bool {
-    if id.starts_with("steam:") {
+    if id.starts_with("steam:") || id.starts_with("https://") || id.starts_with("http://") {
         return crate::util::open(id);
     }
     let direct = id.contains(":\\");

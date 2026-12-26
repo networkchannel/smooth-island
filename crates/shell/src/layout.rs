@@ -13,6 +13,33 @@ pub const MARGIN: f32 = 8.0;
 /// The strip kept free for the bar.
 pub const STRIP: f32 = bar::PILL_H + MARGIN * 2.0 - 4.0;
 
+/// Center the app strip as far as the two sides allow. When just one side
+/// reaches the screen margin, shift by the missing space only.
+fn place_apps(items: &[Item<Island>], width: f32) -> Vec<Placed<Island>> {
+    let mut placed = row(items, width, GAP);
+    let Some(apps) = placed.iter().find(|p| p.kind == Island::Apps) else { return placed };
+    let min = MARGIN - placed[0].x;
+    let last = placed.last().unwrap();
+    let max = width - MARGIN - (last.x + last.w);
+    if min <= max {
+        let shift = (((width - apps.w) / 2.0).round() - apps.x).clamp(min, max);
+        for p in &mut placed {
+            p.x += shift;
+        }
+    }
+    placed
+}
+
+/// How far below the edge of the screen the Dynamic Island floats.
+pub fn pill_y(mode: crate::state::IslandMode) -> f32 {
+    use crate::state::IslandMode::*;
+    match mode {
+        Full | Rest => 6.0,
+        Compact => 3.0,
+        Tucked => 2.0,
+    }
+}
+
 /// Places in units of the interface, on a screen of `w`×`h` such units. Fills in `ctx.apps`.
 /// `grown`: an island that has turned into a panel of that size; the others make room for it.
 pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f32, f32))>) -> Vec<(Island, Rect)> {
@@ -26,15 +53,7 @@ pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f
                 Some((Island::Pill, s)) => s,
                 _ => bar::size(st, sh, *ctx, Island::Pill),
             };
-            let py = if matches!(grown, Some((Island::Pill, _))) {
-                6.0
-            } else {
-                match st.island_visual() {
-                    crate::state::IslandMode::Full => 6.0,
-                    crate::state::IslandMode::Compact => 4.0,
-                    crate::state::IslandMode::Tucked => -6.0,
-                }
-            };
+            let py = if matches!(grown, Some((Island::Pill, _))) { 6.0 } else { pill_y(st.island_visual(ctx.monitor)) };
             rect(((ctx.w - pw) / 2.0).round(), py, pw, ph)
         };
         let bottom_order: Vec<Island> = order.iter().copied().filter(|i| *i != Island::Pill).collect();
@@ -56,44 +75,7 @@ pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f
         for i in items.iter_mut().filter(|i| i.kind == Island::Apps) {
             i.w = bar::size(st, sh, *ctx, Island::Apps).0;
         }
-        // Try centering Island::Apps strictly at the horizontal midpoint of the screen.
-        let mut placed: Vec<Placed<Island>> = vec![];
-        if let Some(ai) = items.iter().position(|i| i.kind == Island::Apps) {
-            let apps_x = ((ctx.w - items[ai].w) / 2.0).round();
-            let mut left_x = apps_x;
-            let mut left_ok = true;
-            let mut tmp_left = vec![];
-            for item in items[..ai].iter().rev() {
-                left_x -= GAP + item.w;
-                if left_x < MARGIN {
-                    left_ok = false;
-                    break;
-                }
-                tmp_left.push(Placed { kind: item.kind, x: left_x, w: item.w });
-            }
-            let mut right_x = apps_x + items[ai].w;
-            let mut right_ok = true;
-            let mut tmp_right = vec![];
-            for item in &items[ai + 1..] {
-                let x = right_x + GAP;
-                right_x = x + item.w;
-                if right_x > ctx.w - MARGIN {
-                    right_ok = false;
-                    break;
-                }
-                tmp_right.push(Placed { kind: item.kind, x, w: item.w });
-            }
-            if left_ok && right_ok {
-                tmp_left.reverse();
-                placed.extend(tmp_left);
-                placed.push(Placed { kind: Island::Apps, x: apps_x, w: items[ai].w });
-                placed.extend(tmp_right);
-            } else {
-                placed = row(&items, ctx.w, GAP);
-            }
-        } else {
-            placed = row(&items, ctx.w, GAP);
-        }
+        let mut placed = place_apps(&items, ctx.w);
         if let Some((i, s)) = grown.filter(|g| g.0 != Island::Pill) {
             let at = bottom_order.iter().position(|o| *o == i).unwrap_or(mid);
             let hold = match at.cmp(&mid) {
@@ -155,7 +137,7 @@ pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f
         let rest = if p.kind == Island::Pill { bar::PILL_H } else { bh };
         let h = match grown {
             Some((i, s)) if i == p.kind => s.1,
-            _ if p.kind == Island::Pill => bar::pill_height(st),
+            _ if p.kind == Island::Pill => bar::pill_height(st, ctx.monitor),
             _ => bh,
         };
         // Panels grow away from the edge.
@@ -169,7 +151,7 @@ pub fn popover(st: &State, ctx: Ctx, from: Rect, size: (f32, f32)) -> Rect {
     let gap = if st.cfg.bar.magnify { 16.0 } else { 10.0 };
     let di = st.cfg.bar.dynamic_island && st.cfg.bar.edge == Edge::Bottom;
     let top_from = st.cfg.bar.edge == Edge::Top || (di && from.cy() < ctx.h / 2.0);
-    let clearance = if di && !top_from { bar::bar_h(st) } else { bar::pill_height(st) };
+    let clearance = if di && !top_from { bar::bar_h(st) } else { bar::pill_height(st, ctx.monitor) };
     let inset = MARGIN + clearance + gap;
     let w = size.0.min((ctx.w - 2.0 * MARGIN).max(1.0));
     let h = size.1.min((ctx.h - inset - MARGIN).max(1.0));
@@ -324,6 +306,85 @@ mod tests {
         }
     }
     #[test]
+    fn a_widget_at_the_margin_does_not_make_the_app_strip_jump() {
+        let row_at = |w| place_apps(&[Item { kind: Island::Cpu, w }, Item { kind: Island::Apps, w: 200.0 }, Item { kind: Island::Status, w: 70.0 }], 800.0);
+        let fits = row_at(284.0);
+        let tight = row_at(285.0);
+        assert_eq!(fits[1].x, 300.0);
+        assert_eq!(tight[1].x, 301.0);
+        assert_eq!(tight[0].x, MARGIN);
+        assert_eq!(tight[2].x, tight[1].x + tight[1].w + GAP);
+        let opposite = place_apps(&[Item { kind: Island::Apps, w: 200.0 }, Item { kind: Island::Status, w: 285.0 }], 800.0);
+        assert_eq!(opposite[0].x, 299.0);
+        assert_eq!(opposite[1].x + opposite[1].w, 800.0 - MARGIN);
+        assert!(place_apps(&[], 300.0).is_empty());
+    }
+    #[test]
+    fn island_keeps_its_center_across_screens_and_privacy_changes() {
+        use crate::state::IslandMode;
+        let sh = shared();
+        let (mut ctx, mut st) = screen(1025.0, 768.0);
+        st.cfg.bar.dynamic_island = true;
+        st.cfg.bar.adaptive_island = true;
+        st.islands.entry(1).or_default().mode = IslandMode::Compact;
+        st.islands.entry(2).or_default().mode = IslandMode::Tucked;
+        let pill = |st: &State, mut ctx: Ctx| islands(st, &sh, &mut ctx, None).into_iter().find(|x| x.0 == Island::Pill).unwrap().1;
+        for monitor in 0..=2 {
+            ctx.monitor = monitor;
+            let r = pill(&st, ctx);
+            assert_eq!(r.h, [44.0, 28.0, 10.0][monitor as usize]);
+            assert!((r.cx() - ctx.w / 2.0).abs() <= 0.5);
+        }
+        st.in_use.microphone.push("Meeting".into());
+        st.in_use.camera.push("Meeting".into());
+        let tucked = pill(&st, ctx);
+        assert_eq!(tucked.bottom(), 12.0);
+        st.islands.get_mut(&2).unwrap().peek = true;
+        let full = pill(&st, ctx);
+        assert!(full.w >= tucked.w && full.h > tucked.h);
+        assert_eq!(st.island_visual(1), IslandMode::Compact);
+        st.cfg.bar.edge = Edge::Top;
+        assert_eq!(st.island_visual(1), IslandMode::Full);
+    }
+
+    #[test]
+    fn island_keeps_music_and_privacy_controls_stable() {
+        use crate::state::IslandMode;
+        let sh = shared();
+        let (ctx, mut st) = screen(1280.0, 720.0);
+        st.cfg.bar.dynamic_island = true;
+        st.cfg.bar.adaptive_island = true;
+        st.track = Some(smooth_platform::media::Track {
+            app: "Player".into(),
+            title: "Short".into(),
+            artist: String::new(),
+            cover: None,
+            playing: true,
+            position: 0.0,
+            duration: 123.0,
+            at: std::time::Instant::now(),
+            can_next: true,
+            can_prev: true,
+            can_seek: true,
+            sources: 1,
+        });
+        let size = |st: &State| bar::size(st, &sh, ctx, Island::Pill);
+        st.islands.entry(ctx.monitor).or_default().mode = IslandMode::Compact;
+        let compact = size(&st);
+        st.track.as_mut().unwrap().title = "A much longer title ".repeat(20);
+        assert_eq!(size(&st), compact);
+        st.islands.get_mut(&ctx.monitor).unwrap().peek = true;
+        let full = size(&st);
+        st.in_use.microphone.push("Meeting".into());
+        let mic = size(&st);
+        st.in_use.camera.push("Camera".into());
+        let both = size(&st);
+        assert!(compact.0 < full.0 && full.0 < mic.0 && mic.0 < both.0);
+        assert!(both.0 < 440.0);
+        assert_eq!(both.1, full.1);
+    }
+
+    #[test]
     fn dynamic_island_top_and_centered_apps_bottom() {
         let sh = shared();
         let (mut ctx, mut st) = screen(1920.0, 1080.0);
@@ -337,13 +398,13 @@ mod tests {
         assert!((pill.cx() - 960.0).abs() <= 1.0);
         assert!((apps.cx() - 960.0).abs() <= 1.0);
         assert!(apps.bottom() > 1060.0);
-        st.island_mode = crate::state::IslandMode::Compact;
+        st.islands.entry(ctx.monitor).or_default().mode = crate::state::IslandMode::Compact;
         let compact = islands(&st, &sh, &mut ctx, None).into_iter().find(|x| x.0 == Island::Pill).unwrap().1;
-        assert_eq!(compact.y, 4.0);
-        assert_eq!(compact.h, 26.0);
-        st.island_mode = crate::state::IslandMode::Tucked;
+        assert_eq!(compact.y, 3.0);
+        assert_eq!(compact.h, 28.0);
+        st.islands.entry(ctx.monitor).or_default().mode = crate::state::IslandMode::Tucked;
         let tucked = islands(&st, &sh, &mut ctx, None).into_iter().find(|x| x.0 == Island::Pill).unwrap().1;
-        assert_eq!(tucked.y, -6.0);
-        assert_eq!(tucked.h, 16.0);
+        assert_eq!(tucked.y, 2.0);
+        assert_eq!(tucked.h, 10.0);
     }
 }

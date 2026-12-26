@@ -12,6 +12,7 @@ use smooth_core::stash::{Sort, Stash};
 use smooth_core::store::{OwnEvent, ScreenTime, Todo};
 use smooth_core::tasks::Task;
 use smooth_core::usage::Plan;
+use smooth_core::Rect;
 use smooth_platform as os;
 use smooth_platform::image::Pixels;
 use std::cell::RefCell;
@@ -149,6 +150,7 @@ pub enum Act {
     App(String),
     Windows(String),
     Launch(String),
+    Category(Option<os::apps::Kind>),
     Admin(String),
     NewWindow(String),
     Pin(String),
@@ -337,12 +339,77 @@ pub enum Pill {
 }
 
 /// Adaptive display mode of the top-center Dynamic Island.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub enum IslandMode {
+    /// Opened up: everything it has to say, and its controls.
     #[default]
     Full,
+    /// At rest with free space behind it.
+    Rest,
+    /// Fits into a title bar.
     Compact,
+    /// A sliver above tabs or text.
     Tucked,
+}
+
+/// One monitor can be showing tabs while another is on the desktop.
+/// Yield immediately to an obstruction, but let a clear area settle before growing.
+#[derive(Default)]
+pub struct IslandContext {
+    pub mode: IslandMode,
+    relax: Option<(IslandMode, Instant)>,
+    pub peek: bool,
+    dwell: Option<(f32, f32, Instant)>,
+    left: Option<Instant>,
+}
+
+impl IslandContext {
+    pub fn adapt(&mut self, next: IslandMode, now: Instant) -> Option<Instant> {
+        if next < self.mode {
+            let until = self.relax.filter(|p| p.0 == next).map_or(now + Duration::from_millis(260), |p| p.1);
+            if now < until {
+                self.relax = Some((next, until));
+                return Some(until);
+            }
+        }
+        self.relax = None;
+        if next != self.mode {
+            *self = Self { mode: next, ..Default::default() };
+        }
+        None
+    }
+
+    /// In a tab strip only a deliberate stop at the very edge should expand
+    /// the pill. Once open, its controls are reachable all the way down.
+    pub fn contains(&self, pill: Rect, x: f32, y: f32) -> bool {
+        let bottom = if self.mode == IslandMode::Tucked && !self.peek { 4.0 } else { pill.bottom() };
+        x >= pill.x && x < pill.right() && y >= 0.0 && y < bottom
+    }
+
+    /// The pointer must rest, not just cross a tab. While expanded the whole pill
+    /// stays reachable, including a short trip outside its bounds.
+    pub fn point(&mut self, at: Option<(f32, f32)>, now: Instant) -> bool {
+        let before = self.peek;
+        if let Some((x, y)) = at {
+            self.left = None;
+            if !self.peek {
+                // With nothing behind it nobody is on the way to something else.
+                let (still, wait) = if self.mode == IslandMode::Rest { (f32::MAX, 70) } else { (5.0, 150) };
+                match self.dwell {
+                    Some((px, py, since)) if (x - px).hypot(y - py) <= still => {
+                        self.peek = now.duration_since(since) >= Duration::from_millis(wait);
+                    }
+                    _ => self.dwell = Some((x, y, now)),
+                }
+            }
+        } else {
+            self.dwell = None;
+            if self.peek && now.duration_since(*self.left.get_or_insert(now)) >= Duration::from_millis(180) {
+                self.peek = false;
+            }
+        }
+        before != self.peek
+    }
 }
 
 pub struct State {
@@ -356,6 +423,7 @@ pub struct State {
     pub user: String,
 
     pub apps: Vec<os::apps::App>,
+    pub category: Option<os::apps::Kind>,
     pub wins: Vec<os::wins::Win>,
     /// Window → app id.
     pub owner: HashMap<isize, String>,
@@ -397,8 +465,9 @@ pub struct State {
     pub code: Option<Code>,
     pub shot: Option<Shot>,
     pub volume_until: Option<Instant>,
-    pub island_mode: IslandMode,
-    pub island_peek: bool,
+    pub islands: HashMap<isize, IslandContext>,
+    /// How long the Dynamic Island shows the song that has just begun.
+    pub track_until: Option<Instant>,
     pub tray: Vec<os::tray::Icon>,
 
     pub weather: Option<Weather>,
@@ -452,6 +521,7 @@ impl State {
             now,
             user: String::new(),
             apps: vec![],
+            category: None,
             wins: vec![],
             owner: Default::default(),
             names: Default::default(),
@@ -487,8 +557,8 @@ impl State {
             code: None,
             shot: None,
             volume_until: None,
-            island_mode: IslandMode::Full,
-            island_peek: false,
+            islands: HashMap::new(),
+            track_until: None,
             tray: vec![],
             weather: None,
             towns: vec![],
@@ -607,12 +677,18 @@ impl State {
             Animations::Auto => self.look.animations,
         }
     }
-    /// Effective visual mode of the Dynamic Island (respecting peek and urgent alerts).
-    pub fn island_visual(&self) -> IslandMode {
-        if !self.cfg.bar.dynamic_island || !self.cfg.bar.adaptive_island || self.island_peek || matches!(self.pill(), Pill::Volume | Pill::Toast | Pill::Code | Pill::Shot) {
+    pub fn adaptive_island(&self) -> bool {
+        let b = &self.cfg.bar;
+        b.dynamic_island && b.adaptive_island && b.edge == smooth_core::config::Edge::Bottom
+    }
+    pub fn island_visual(&self, monitor: isize) -> IslandMode {
+        let Some(context) = self.islands.get(&monitor) else { return IslandMode::Full };
+        // A new song introduces itself, but not over tabs or text.
+        let song = || context.mode != IslandMode::Tucked && self.track_until.is_some_and(|t| t > Instant::now()) && self.pill() == Pill::Media;
+        if context.peek || !self.adaptive_island() || self.transient_pill().is_some() || song() {
             IslandMode::Full
         } else {
-            self.island_mode
+            context.mode
         }
     }
     /// Whether the bar of a screen leaves out what is on the others.
@@ -637,19 +713,28 @@ impl State {
             own
         }
     }
-    pub fn pill(&self) -> Pill {
+    /// Short-lived overlays always have priority. Edge sampling only needs
+    /// this check, without scanning the agenda and agents every time.
+    fn transient_pill(&self) -> Option<Pill> {
         let now = Instant::now();
         let toast = self.toast.as_ref().map(|t| t.until).filter(|t| *t > now);
         let shot = self.shot.map(|s| s.until).filter(|t| *t > now);
         if self.volume_until.is_some_and(|t| t > now) {
-            Pill::Volume
+            Some(Pill::Volume)
         } else if shot.is_some() && shot > toast {
             // Of these two whichever came last.
-            Pill::Shot
+            Some(Pill::Shot)
         } else if toast.is_some() {
-            Pill::Toast
+            Some(Pill::Toast)
         } else if self.code.as_ref().is_some_and(|c| c.until > now) {
-            Pill::Code
+            Some(Pill::Code)
+        } else {
+            None
+        }
+    }
+    pub fn pill(&self) -> Pill {
+        if let Some(p) = self.transient_pill() {
+            p
         } else if self.timer.is_some() {
             Pill::Timer
         } else if self.track.as_ref().is_some_and(|t| t.playing) {
@@ -742,19 +827,82 @@ mod tests {
         assert!(st.agenda(d.add(2)).is_empty());
     }
     #[test]
+    fn island_yields_immediately_and_waits_for_a_stable_gap() {
+        let mut i = IslandContext::default();
+        let at = Instant::now();
+        let ms = |n| at + Duration::from_millis(n);
+        assert_eq!(i.adapt(IslandMode::Tucked, at), None);
+        assert_eq!(i.adapt(IslandMode::Full, ms(10)), Some(ms(270)));
+        assert_eq!(i.adapt(IslandMode::Full, ms(155)), Some(ms(270)));
+        assert_eq!(i.adapt(IslandMode::Tucked, ms(160)), None);
+        assert_eq!(i.adapt(IslandMode::Full, ms(190)), Some(ms(450)));
+        assert_eq!(i.mode, IslandMode::Tucked);
+        assert_eq!(i.adapt(IslandMode::Full, ms(450)), None);
+        assert_eq!(i.mode, IslandMode::Full);
+    }
+    #[test]
+    fn island_only_wakes_at_the_edge_and_keeps_controls_reachable() {
+        let mut i = IslandContext { mode: IslandMode::Tucked, ..Default::default() };
+        let tucked = smooth_core::rect(100.0, -6.0, 96.0, 16.0);
+        assert!(i.contains(tucked, 140.0, 0.0));
+        assert!(!i.contains(tucked, 140.0, 7.0));
+        assert!(!i.contains(tucked, 140.0, -1.0));
+        assert!(!i.contains(tucked, 200.0, 0.0));
+        i.peek = true;
+        let full = smooth_core::rect(10.0, 6.0, 276.0, 44.0);
+        assert!(i.contains(full, 140.0, 0.0));
+        assert!(i.contains(full, 260.0, 36.0));
+        assert!(!i.contains(full, 260.0, 50.0));
+    }
+    #[test]
+    fn island_ignores_a_sweep_and_tolerates_brief_exits() {
+        let mut i = IslandContext::default();
+        let at = Instant::now();
+        let ms = |n| at + Duration::from_millis(n);
+        assert!(!i.point(Some((20.0, 0.0)), at));
+        assert!(!i.point(Some((36.0, 0.0)), ms(155)));
+        assert!(i.point(Some((35.0, 1.0)), ms(320)));
+        assert!(!i.point(None, ms(400)));
+        assert!(!i.point(Some((110.0, 30.0)), ms(540)));
+        assert!(!i.point(None, ms(600)));
+        assert!(i.point(None, ms(800)));
+        assert!(!i.peek);
+    }
+    #[test]
     fn dynamic_island_adapts_unless_peeked_or_urgent() {
         let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, french: false, polish: false, accent: None });
         st.cfg.bar.dynamic_island = true;
         st.cfg.bar.adaptive_island = true;
-        st.island_mode = IslandMode::Tucked;
-        assert_eq!(st.island_visual(), IslandMode::Tucked);
-        st.island_peek = true;
-        assert_eq!(st.island_visual(), IslandMode::Full);
-        st.island_peek = false;
+        st.islands.entry(1).or_default().mode = IslandMode::Tucked;
+        st.islands.entry(2).or_default().mode = IslandMode::Compact;
+        assert_eq!(st.island_visual(2), IslandMode::Compact);
+        assert_eq!(st.island_visual(3), IslandMode::Full);
+        assert_eq!(st.island_visual(1), IslandMode::Tucked);
+        st.islands.get_mut(&1).unwrap().peek = true;
+        assert_eq!(st.island_visual(1), IslandMode::Full);
+        st.islands.get_mut(&1).unwrap().peek = false;
         st.volume_until = Some(Instant::now() + std::time::Duration::from_secs(5));
-        assert_eq!(st.island_visual(), IslandMode::Full);
+        assert_eq!(st.island_visual(1), IslandMode::Full);
         st.volume_until = None;
+        st.track = Some(os::media::Track {
+            app: "Player".into(),
+            title: "Song".into(),
+            artist: String::new(),
+            cover: None,
+            playing: true,
+            position: 0.0,
+            duration: 9.0,
+            at: Instant::now(),
+            can_next: true,
+            can_prev: true,
+            can_seek: true,
+            sources: 1,
+        });
+        st.track_until = Some(Instant::now() + Duration::from_secs(5));
+        assert_eq!((st.island_visual(1), st.island_visual(2)), (IslandMode::Tucked, IslandMode::Full));
+        st.track_until = None;
+        assert_eq!(st.island_visual(2), IslandMode::Compact);
         st.cfg.bar.adaptive_island = false;
-        assert_eq!(st.island_visual(), IslandMode::Full);
+        assert_eq!(st.island_visual(1), IslandMode::Full);
     }
 }

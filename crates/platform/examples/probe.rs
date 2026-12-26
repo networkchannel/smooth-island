@@ -31,6 +31,26 @@ fn main() {
                 l.list();
                 println!("second listing {:?}", t.elapsed());
             }
+            "behind" => {
+                let open: Vec<_> = wins::Lister::default().list().into_iter().filter(|w| !w.minimized).collect();
+                for m in util::monitors() {
+                    let mid = m.x + m.w / 2;
+                    let zone = (mid - 220, m.y, mid + 220, m.y + 52);
+                    for w in open.iter().filter(|w| wins::occupies(w.hwnd, m.id, zone)) {
+                        let t = Instant::now();
+                        let strip = behind::look(&[w.hwnd], m.id, zone);
+                        let free = |h: f32| (1..=220).rev().map(|n| n as f32 * 2.0).find(|w| strip.as_ref().is_some_and(|s| s.fits(*w, h)));
+                        println!("{} known={} free: {:?} to 31, {:?} to 42, {:?}", util::file_stem(&w.exe), strip.is_some(), free(31.0), free(42.0), t.elapsed());
+                    }
+                }
+            }
+            "catalog" => {
+                let mut counts = std::collections::BTreeMap::new();
+                for a in apps::catalog(&[]) {
+                    *counts.entry(a.kind).or_insert(0) += 1;
+                }
+                println!("{counts:?}, {:?}", t.elapsed());
+            }
             "apps" => {
                 let v = apps::installed();
                 println!("{} apps, {:?}", v.len(), t.elapsed());

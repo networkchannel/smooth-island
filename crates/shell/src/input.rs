@@ -235,31 +235,12 @@ impl App {
                 if let Slot::Bar(i) = slot {
                     self.screens[k].lift(&self.st, i, false, self.motion);
                 }
-                if slot == Slot::Bar(Island::Pill) {
-                    self.cancel(Tick::IslandPeek);
-                    if self.st.island_peek {
-                        self.after(Tick::IslandUnpeek, 220);
-                    }
-                }
             }
         }
         if let Some((_, slot, place)) = hit {
             let _ = self.screens[n].with(&self.st, self.motion, slot, |cx, s| s.page.hover(cx, place));
             if let (Slot::Bar(i), true) = (slot, was.is_none_or(|w| (w.0, w.1) != (win, slot))) {
                 self.screens[n].lift(&self.st, i, true, self.motion);
-                if i == Island::Pill {
-                    self.cancel(Tick::IslandUnpeek);
-                    if self.st.cfg.bar.dynamic_island && self.st.cfg.bar.adaptive_island && !self.st.island_peek {
-                        let delay = match self.st.island_mode {
-                            IslandMode::Tucked => 100,
-                            IslandMode::Compact => 80,
-                            IslandMode::Full => 0,
-                        };
-                        if delay > 0 {
-                            self.after(Tick::IslandPeek, delay);
-                        }
-                    }
-                }
             }
         }
         let spot = hit.and_then(|(_, s, p)| self.screens[n].spot(s, p?)).map(|(s, _)| s.clone());
@@ -765,6 +746,10 @@ impl App {
                         self.set_field(None);
                         self.forget_password();
                         self.dirty |= topic::VIEW;
+                    }
+                    _ if self.panel() == Some(&What::Start) && self.st.category.is_some() => {
+                        self.st.category = None;
+                        self.dirty |= topic::SEARCH;
                     }
                     _ => self.close(true),
                 }

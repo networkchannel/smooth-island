@@ -461,6 +461,8 @@ pub fn classify_top_app(exe: &str, class: &str) -> TopKind {
             | "code"
             | "code - insiders"
             | "cursor"
+            | "codex"
+            | "antigravity"
             | "windsurf"
             | "zed"
             | "idea64"
@@ -509,21 +511,24 @@ pub fn classify_top_app(exe: &str, class: &str) -> TopKind {
 
 /// Classify a window touching the top-center zone of `monitor`.
 pub fn top_kind(h: isize, monitor: isize, zone: (i32, i32, i32, i32), exe: &str) -> TopKind {
+    if occupies(h, monitor, zone) {
+        classify_top_app(exe, &class(hwnd(h)))
+    } else {
+        TopKind::Clear
+    }
+}
+
+/// Is this a window of another program that can be seen in `zone`?
+pub fn occupies(h: isize, monitor: isize, zone: (i32, i32, i32, i32)) -> bool {
     unsafe {
         let w = hwnd(h);
-        if h == 0 || !IsWindowVisible(w).as_bool() || cloaked(w) {
-            return TopKind::Clear;
+        if h == 0 || !IsWindowVisible(w).as_bool() || IsIconic(w).as_bool() || cloaked(w) {
+            return false;
         }
         let mut pid = 0;
         GetWindowThreadProcessId(w, Some(&mut pid));
-        if pid == GetCurrentProcessId() {
-            return TopKind::Clear;
-        }
         let ex = WINDOW_EX_STYLE(GetWindowLongW(w, GWL_EXSTYLE) as u32);
-        if overlay_style(ex) || !reaches(h, monitor, zone) {
-            return TopKind::Clear;
-        }
-        classify_top_app(exe, &class(w))
+        pid != GetCurrentProcessId() && !overlay_style(ex) && reaches(h, monitor, zone)
     }
 }
 
@@ -531,10 +536,14 @@ pub fn top_kind(h: isize, monitor: isize, zone: (i32, i32, i32, i32), exe: &str)
 pub fn game_running() -> bool {
     unsafe { SHQueryUserNotificationState().is_ok_and(|s| s == QUNS_RUNNING_D3D_FULL_SCREEN) }
 }
+pub(crate) fn game_paths() -> impl Iterator<Item = String> {
+    const LIST: &str = r"System\GameConfigStore\Children";
+    reg_keys(HKEY_CURRENT_USER, LIST).into_iter().filter_map(|k| reg_text(HKEY_CURRENT_USER, &format!("{LIST}\\{k}"), "MatchedExeFullPath"))
+}
+
 /// Windows keeps a list of the games it has seen, for its Game Bar and Game Mode. It knows those that come from no shop
 /// and those that fill the screen with an ordinary window. `exe` is a full path in small letters.
 pub fn listed_game(exe: &str) -> bool {
-    const LIST: &str = r"System\GameConfigStore\Children";
     /// A game started for the first time may join the list a moment later, so a no is asked about again.
     const AGAIN: Duration = Duration::from_secs(5);
     thread_local!(static LAST: RefCell<(String, bool, Option<Instant>)> = const { RefCell::new((String::new(), false, None)) });
@@ -543,7 +552,7 @@ pub fn listed_game(exe: &str) -> bool {
     }
     LAST.with_borrow_mut(|last| {
         if last.0 != exe || !last.1 && last.2.is_none_or(|t| t.elapsed() > AGAIN) {
-            let yes = reg_keys(HKEY_CURRENT_USER, LIST).iter().any(|k| reg_text(HKEY_CURRENT_USER, &format!("{LIST}\\{k}"), "MatchedExeFullPath").is_some_and(|p| p.to_lowercase() == exe));
+            let yes = game_paths().any(|p| p.to_lowercase() == exe);
             *last = (exe.into(), yes, Some(Instant::now()));
         }
         last.1
@@ -741,6 +750,7 @@ mod tests {
         assert_eq!(classify_top_app(r"C:\Windows\System32\WindowsTerminal.exe", "CASCADIA_HOSTING_WINDOW_CLASS"), TopKind::TopChrome);
         assert_eq!(classify_top_app(r"C:\Windows\System32\notepad.exe", "Notepad"), TopKind::Titlebar);
         assert_eq!(classify_top_app(r"C:\Program Files\Discord\Discord.exe", "Chrome_WidgetWin_1"), TopKind::Titlebar);
-        assert_eq!(classify_top_app(r"C:\Users\dev\AppData\Local\Programs\Antigravity\Antigravity.exe", "Chrome_WidgetWin_1"), TopKind::Titlebar);
+        assert_eq!(classify_top_app(r"C:\Users\dev\AppData\Local\Programs\Antigravity\Antigravity.exe", "Chrome_WidgetWin_1"), TopKind::TopChrome);
+        assert_eq!(classify_top_app("Codex.exe", "Chrome_WidgetWin_1"), TopKind::TopChrome);
     }
 }

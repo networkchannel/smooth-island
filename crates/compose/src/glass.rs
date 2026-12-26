@@ -5,7 +5,7 @@
 use crate::effect::Effect;
 use crate::gfx::Gfx;
 use smooth_motion::{Animated, Spring};
-use smooth_shapes::color::{Color, Palette};
+use smooth_shapes::color::{rgb, Color, Palette};
 use smooth_shapes::{rect, Rect};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -35,14 +35,14 @@ pub enum Backdrop {
     /// The wallpaper, blurred once. Placed at the origin of the overlay.
     Wallpaper(CompositionBrush),
     Solid,
-    /// Pure OLED black Dynamic Island capsule with specular Liquid Glass rim.
+    /// An opaque capsule with the highlight inside the clip.
     Island,
 }
 
 #[derive(Clone)]
 pub struct GlassStyle {
     pub backdrop: Backdrop,
-    pub shadow: CompositionNineGridBrush,
+    shadow: Option<CompositionNineGridBrush>,
     pub shadow_reach: f32,
 }
 
@@ -58,22 +58,27 @@ impl GlassStyle {
         let nine = gfx.compositor.CreateNineGridBrush()?;
         nine.SetInsets(inset)?;
         nine.SetSource(layer.brush())?;
-        Ok(GlassStyle { backdrop, shadow: nine, shadow_reach: reach })
+        Ok(GlassStyle { backdrop, shadow: Some(nine), shadow_reach: reach })
     }
-    /// Tight, subtle ambient shadow dedicated to the OLED Dynamic Island capsule.
-    pub fn island(gfx: &Rc<Gfx>, scale: f32, strength: f32) -> Result<GlassStyle> {
-        let (reach, corner) = ((12.0 * scale).round(), (8.0 * scale).round());
-        let inset = reach + corner;
-        let n = (inset * 2.0) as u32 + 2;
-        let px = shadow_pixels(n, reach, corner, (strength * 0.45).clamp(0.25, 0.48));
-        let layer = gfx.layer()?;
-        layer.paint(n as f32, n as f32, 1.0, |p| p.raw(n, n, &px))?;
-        layer.stretch()?;
-        let nine = gfx.compositor.CreateNineGridBrush()?;
-        nine.SetInsets(inset)?;
-        nine.SetSource(layer.brush())?;
-        Ok(GlassStyle { backdrop: Backdrop::Island, shadow: nine, shadow_reach: reach })
+    /// Nine-grid corners are fixed. They cannot follow a capsule whose
+    /// radius changes every frame, and darken the backdrop through clear bars.
+    pub fn bar(&self, capsule: bool) -> Self {
+        Self { backdrop: if capsule { Backdrop::Island } else { self.backdrop.clone() }, shadow: None, shadow_reach: 0.0 }
     }
+}
+
+/// The tint is clipped by the actual animated geometry. The rim sits half a
+/// physical pixel inside the same outline. Also used by the preview renderer.
+pub fn bar_colors(p: &Palette, capsule: bool) -> ([Color; 3], [Color; 3]) {
+    if capsule {
+        // Pure black like the real one. The hairline only sets it off from dark windows.
+        return ([rgb(0x000000); 3], [Color::WHITE.alpha(0.17), Color::WHITE.alpha(0.15), Color::WHITE.alpha(0.13)]);
+    }
+    let (top, bottom) = p.tint;
+    let shine = if p.dark { 0.075 } else { 0.32 };
+    let top = top.mix(Color::WHITE, shine).alpha(top.a);
+    let rim = if p.dark { 0.24 } else { 0.82 };
+    ([top, p.tint.0, bottom], [Color::WHITE.alpha(rim), p.rim.alpha(p.rim.a * 0.58), p.rim.alpha(p.rim.a * 0.35)])
 }
 
 fn shadow_pixels(n: u32, reach: f32, corner: f32, strength: f32) -> Vec<u8> {
@@ -225,6 +230,10 @@ impl Glass {
 
     pub fn style(&self, s: &GlassStyle, p: &Palette) -> Result<()> {
         let c = &self.gfx.compositor;
+        // The capsule's tint is opaque. A second black pass behind the
+        // antialiased edge can leave a dark fringe at fractional DPI.
+        let capsule = matches!(s.backdrop, Backdrop::Island);
+        self.backdrop.SetIsVisible(!capsule)?;
         match &s.backdrop {
             Backdrop::Live => {
                 if let Ok(behind) = c.CreateHostBackdropBrush() {
@@ -240,7 +249,7 @@ impl Glass {
             }
             Backdrop::Wallpaper(b) => self.backdrop.SetBrush(b)?,
             Backdrop::Solid => self.backdrop.SetBrush(&c.CreateColorBrushWithColor(ui_color(p.solid))?)?,
-            Backdrop::Island => self.backdrop.SetBrush(&c.CreateColorBrushWithColor(ui_color(Color { r: 0.006, g: 0.007, b: 0.011, a: 1.0 }))?)?,
+            Backdrop::Island => {}
         }
         if let Some(f) = &*self.frost.borrow() {
             let live = matches!(s.backdrop, Backdrop::Live);
@@ -263,49 +272,33 @@ impl Glass {
             self.backdrop.StartAnimation(h!("Offset"), &expr(h!("Vector3(g.px - g.w * g.ax, g.py - g.h * g.ay, 0)"))?)?;
             self.backdrop.StartAnimation(h!("Size"), &expr(h!("Vector2(g.w, g.h)"))?)?;
         }
-        let tint = c.CreateLinearGradientBrush()?;
-        tint.SetStartPoint(Vector2 { X: 0.0, Y: 0.0 })?;
-        tint.SetEndPoint(Vector2 { X: 0.0, Y: 1.0 })?;
-        let is_island = matches!(s.backdrop, Backdrop::Island);
-        if is_island {
-            tint.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(0.0, ui_color(Color { r: 1.0, g: 1.0, b: 1.0, a: 0.032 }))?)?;
-            tint.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(0.42, ui_color(Color { r: 1.0, g: 1.0, b: 1.0, a: 0.0 }))?)?;
-        } else {
-            tint.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(0.0, ui_color(p.tint.0))?)?;
-            tint.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(1.0, ui_color(p.tint.1))?)?;
-        }
-        self.tint.SetBrush(&tint)?;
-
-        let rim = c.CreateLinearGradientBrush()?;
-        rim.SetStartPoint(Vector2 { X: 0.0, Y: 0.0 })?;
-        rim.SetEndPoint(Vector2 { X: 0.0, Y: 1.0 })?;
-        if is_island {
-            rim.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(0.0, ui_color(Color { r: 1.0, g: 1.0, b: 1.0, a: 0.15 }))?)?;
-            rim.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(0.50, ui_color(Color { r: 1.0, g: 1.0, b: 1.0, a: 0.075 }))?)?;
-            rim.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(1.0, ui_color(Color { r: 1.0, g: 1.0, b: 1.0, a: 0.035 }))?)?;
-        } else {
-            rim.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(0.0, ui_color(p.rim))?)?;
-            rim.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(1.0, ui_color(p.rim.alpha(p.rim.a * 0.3)))?)?;
-        }
+        let gradient = |colors: [Color; 3], middle: f32| -> Result<CompositionLinearGradientBrush> {
+            let b = c.CreateLinearGradientBrush()?;
+            b.SetStartPoint(Vector2 { X: 0.0, Y: 0.0 })?;
+            b.SetEndPoint(Vector2 { X: 0.0, Y: 1.0 })?;
+            let stops = b.ColorStops()?;
+            for (at, col) in [0.0, middle, 1.0].into_iter().zip(colors) {
+                stops.Append(&c.CreateColorGradientStopWithOffsetAndColor(at, ui_color(col))?)?;
+            }
+            Ok(b)
+        };
+        let (colors, rim) =
+            if s.shadow.is_none() { bar_colors(p, capsule) } else { ([p.tint.0, p.tint.0.mix(p.tint.1, 0.5), p.tint.1], [p.rim, p.rim.alpha(p.rim.a * 0.65), p.rim.alpha(p.rim.a * 0.3)]) };
+        self.tint.SetBrush(&gradient(colors, if s.shadow.is_none() { 0.36 } else { 0.5 })?)?;
         let rim_shape = self.rim.Shapes()?.GetAt(0)?.cast::<CompositionSpriteShape>()?;
-        rim_shape.SetStrokeThickness(if is_island { 0.75 } else { 1.0 })?;
-        rim_shape.SetStrokeBrush(&rim)?;
+        rim_shape.SetStrokeThickness(1.0)?;
+        rim_shape.SetStrokeBrush(&gradient(rim, 0.5)?)?;
 
-        self.shadow.SetBrush(&s.shadow)?;
-        let r = s.shadow_reach;
-        let y_off = if is_island { (r * 0.25).round() } else { (r * 0.18).round() };
-        self.shadow.StartAnimation(h!("Offset"), &expr(&HSTRING::from(format!("Vector3(g.px - g.w * g.ax - {r}, g.py - g.h * g.ay - {r} + {y_off}, 0)")))?)?;
-        self.shadow.StartAnimation(h!("Size"), &expr(&HSTRING::from(format!("Vector2(g.w + {}, g.h + {})", r * 2.0, r * 2.0)))?)?;
-        if is_island {
-            let rim_op = expr(&HSTRING::from(format!("Clamp((g.h - {}) / {}, 0.42, 1.0)", r * 1.1, r * 1.4)))?;
-            self.rim.StartAnimation(h!("Opacity"), &rim_op)?;
-            let sh_op = expr(&HSTRING::from(format!("Clamp((g.h - {}) / {}, 0.0, 0.85)", r * 1.35, r * 1.5)))?;
-            self.shadow.StartAnimation(h!("Opacity"), &sh_op)?;
+        self.shadow.SetIsVisible(s.shadow.is_some())?;
+        if let Some(brush) = &s.shadow {
+            self.shadow.SetBrush(brush)?;
+            let r = s.shadow_reach;
+            let y_off = (r * 0.18).round();
+            self.shadow.StartAnimation(h!("Offset"), &expr(&HSTRING::from(format!("Vector3(g.px - g.w * g.ax - {r}, g.py - g.h * g.ay - {r} + {y_off}, 0)")))?)?;
+            self.shadow.StartAnimation(h!("Size"), &expr(&HSTRING::from(format!("Vector2(g.w + {}, g.h + {})", r * 2.0, r * 2.0)))?)?;
         } else {
-            self.rim.StopAnimation(h!("Opacity"))?;
-            self.rim.SetOpacity(1.0)?;
-            self.shadow.StopAnimation(h!("Opacity"))?;
-            self.shadow.SetOpacity(1.0)?;
+            self.shadow.StopAnimation(h!("Offset"))?;
+            self.shadow.StopAnimation(h!("Size"))?;
         }
         Ok(())
     }
@@ -591,4 +584,29 @@ pub fn ease(c: &Compositor) -> Result<CubicBezierEasingFunction> {
 /// Progressive fade-out curve: stays crisp at the start, then melts away cleanly.
 pub fn ease_close(c: &Compositor) -> Result<CubicBezierEasingFunction> {
     c.CreateCubicBezierEasingFunction(Vector2 { X: 0.4, Y: 0.0 }, Vector2 { X: 0.85, Y: 1.0 })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn bars_keep_the_user_tint_and_capsules_stay_opaque() {
+        for dark in [true, false] {
+            let p = Palette::new(dark, rgb(0x6366f1), 0.62);
+            let panel = GlassStyle { backdrop: Backdrop::Live, shadow: None, shadow_reach: 34.0 };
+            for capsule in [true, false] {
+                let bar = panel.bar(capsule);
+                assert!(bar.shadow.is_none());
+                assert_eq!(bar.shadow_reach, 0.0);
+                assert_eq!(matches!(bar.backdrop, Backdrop::Island), capsule);
+                let (tint, rim) = bar_colors(&p, capsule);
+                assert!(rim[0].a > rim[1].a && rim[1].a > rim[2].a);
+                if capsule {
+                    assert!(tint.iter().all(|c| c.a == 1.0 && c.contrast(Color::WHITE) > 10.0));
+                } else {
+                    assert_eq!((tint[0].a, tint[1], tint[2]), (p.tint.0.a, p.tint.0, p.tint.1));
+                }
+            }
+        }
+    }
 }

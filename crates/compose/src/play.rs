@@ -77,9 +77,9 @@ pub fn hop(v: &Visual, up: f32, time: Duration) -> Result<()> {
         a.SetDuration(span(time))?;
         v.StartAnimation(name, &a)
     };
-    move_through(h!("Offset.Y"), &[(0.08, 0.0, &fall), (0.36, -up, &rise), (0.64, 0.0, &fall), (0.80, -up * 0.16, &rise), (1.0, 0.0, &fall)])?;
-    move_through(h!("Scale.X"), &[(0.08, 1.08, &fall), (0.24, 0.95, &rise), (0.60, 0.98, &fall), (0.70, 1.10, &rise), (1.0, 1.0, &rise)])?;
-    move_through(h!("Scale.Y"), &[(0.08, 0.88, &fall), (0.24, 1.07, &rise), (0.60, 1.02, &fall), (0.70, 0.88, &rise), (1.0, 1.0, &rise)])
+    move_through(h!("Offset.Y"), &[(0.08, 0.0, &fall), (0.36, -up, &rise), (0.64, 0.0, &fall), (0.80, -up * 0.08, &rise), (1.0, 0.0, &fall)])?;
+    move_through(h!("Scale.X"), &[(0.08, 1.03, &fall), (0.24, 0.98, &rise), (0.60, 0.99, &fall), (0.70, 1.04, &rise), (1.0, 1.0, &rise)])?;
+    move_through(h!("Scale.Y"), &[(0.08, 0.95, &fall), (0.24, 1.03, &rise), (0.60, 1.01, &fall), (0.70, 0.95, &rise), (1.0, 1.0, &rise)])
 }
 /// Sink by about `down` pixels and come back up: what it stands for went away.
 pub fn dip(v: &Visual, down: f32, on: Option<Spring>) -> Result<()> {

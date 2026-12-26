@@ -22,7 +22,7 @@ use smooth_core::usage::{self, Turn};
 use smooth_core::{rect, Rect};
 use smooth_motion::{Motion, Speed, Style};
 use smooth_platform as os;
-use smooth_platform::{audio, keys, media, net, notify, power, taskbar, tray, util, wins};
+use smooth_platform::{audio, behind, keys, media, net, notify, power, taskbar, tray, util, wins};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -87,10 +87,6 @@ pub enum Tick {
     TrayClick,
     /// Give a tray app time to take focus or finish exiting.
     TrayMenu,
-    /// Expand the adaptive Dynamic Island after a short hover intent.
-    IslandPeek,
-    /// Return the adaptive Dynamic Island to its tucked/compact state after hover leaves.
-    IslandUnpeek,
 }
 
 struct TrayMenu {
@@ -137,6 +133,7 @@ pub struct Services {
     pub stats: Sender<Option<bool>>,
     pub clips: Sender<()>,
     pub loader: Loader,
+    pub behind: Sender<(u64, crate::jobs::Peeks)>,
 }
 
 /// How it was started.
@@ -167,6 +164,10 @@ pub struct App {
     pub unsaved: Unsaved,
     lister: wins::Lister,
     walls: HashMap<isize, Rc<Bitmap>>,
+    /// How much room there is behind the island of a screen; None if Windows does not tell.
+    behind: HashMap<isize, Option<behind::Strip>>,
+    /// The last question about it.
+    asked: u64,
     /// How full each limit was at the last look: account, limit, length.
     used_up: HashMap<(String, String, i64), f32>,
     /// When T3 Code last wrote something.
@@ -271,6 +272,7 @@ impl App {
             stats: jobs::stats(&link),
             clips: jobs::clips(&link),
             loader: Loader::new(&link),
+            behind: crate::jobs::behind(&link),
         };
         let mut a = App {
             gfx,
@@ -289,6 +291,8 @@ impl App {
             unsaved: Unsaved::default(),
             lister: wins::Lister::default(),
             walls: HashMap::new(),
+            behind: HashMap::new(),
+            asked: 0,
             used_up: HashMap::new(),
             agents_at: None,
             hover: None,
@@ -502,6 +506,13 @@ impl App {
         // The second hand: a running timer, or a song that is being looked at.
         let home = self.shown.panel.as_ref().is_some_and(|p| p.what == What::Home);
         let playing = self.st.track.as_ref().is_some_and(|t| t.playing);
+        let progress = playing
+            && self.visible
+            && !self.game
+            && self.st.cfg.bar.dynamic_island
+            && self.st.track.as_ref().is_some_and(|t| t.duration > 0.0)
+            && self.st.pill() == Pill::Media
+            && self.screens.iter().any(|s| s.side.shows(Island::Pill) && self.st.island_visual(s.m.id) == IslandMode::Full);
         let running = self.st.timer.as_ref().filter(|t| t.paused.is_none()).map(|t| t.left());
         if let Some(left) = running {
             let ms = left.subsec_millis() as u64 + 2;
@@ -509,12 +520,12 @@ impl App {
         } else if self.st.cfg.general.clock_seconds && self.visible {
             let ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_millis()) as u64;
             self.after(Tick::Second, 1000 - ms + 15);
-        } else if home && playing {
+        } else if (home && playing) || progress {
             self.after(Tick::Second, 1000);
         }
         // When does what the pill shows run out?
         let now = Instant::now();
-        let ends = [self.st.volume_until, self.st.toast.as_ref().map(|t| t.until), self.st.code.as_ref().map(|c| c.until), self.st.shot.map(|s| s.until)];
+        let ends = [self.st.volume_until, self.st.toast.as_ref().map(|t| t.until), self.st.code.as_ref().map(|c| c.until), self.st.shot.map(|s| s.until), self.st.track_until];
         if let Some(t) = ends.into_iter().flatten().filter(|t| *t > now).min() {
             self.cancel(Tick::Pill);
             self.at(Tick::Pill, t);
@@ -571,6 +582,9 @@ impl App {
                         self.close(false);
                     }
                 }
+                if self.st.track_until.is_some_and(|t| t <= now) {
+                    self.st.track_until = None;
+                }
                 self.shot_expires();
                 self.dirty |= topic::PILL | topic::NOTES;
             }
@@ -592,22 +606,12 @@ impl App {
             Tick::Haul => self.haul(),
             Tick::Look => {
                 self.look_around();
-                self.after(Tick::Look, 2000);
+                // Pages change and scroll without a word.
+                let watched = self.behind.values().any(|b| b.as_ref().is_none_or(|s| !s.clear()));
+                self.after(Tick::Look, if watched { 1000 } else { 2000 });
             }
             Tick::Cover => taskbar::cover(),
             Tick::Tip => self.show_tip(),
-            Tick::IslandPeek => {
-                if matches!(self.hover, Some((_, Slot::Bar(Island::Pill), _))) && !self.st.island_peek {
-                    self.st.island_peek = true;
-                    self.dirty |= topic::PILL;
-                }
-            }
-            Tick::IslandUnpeek => {
-                if !matches!(self.hover, Some((_, Slot::Bar(Island::Pill), _))) && self.st.island_peek {
-                    self.st.island_peek = false;
-                    self.dirty |= topic::PILL;
-                }
-            }
             Tick::Unhover => {
                 if self.soft {
                     let (px, py) = self.pointer();
@@ -630,14 +634,22 @@ impl App {
                 }
             }
             Tick::Edge => {
-                if self.game || !self.screens.iter().any(|s| s.side != Side::Here && !self.covered.contains(&s.m.id)) {
+                if !self.watch_edges() {
                     self.cancel(Tick::Edge);
                     self.edge_since = None;
                     return;
                 }
-                self.after(Tick::Edge, 90);
+                // Close to the island every moment counts.
+                let (px, py) = self.pointer();
+                let close = self.screens.iter().any(|s| {
+                    let (x, y) = s.point(px - s.m.x, py - s.m.y);
+                    (0.0..110.0).contains(&y) && (x - s.m.w as f32 / s.scale / 2.0).abs() < 320.0
+                });
+                self.after(Tick::Edge, if close { 30 } else { 90 });
                 use windows::Win32::UI::Input::KeyboardAndMouse::{VK_LBUTTON, VK_RBUTTON};
-                if util::down(VK_LBUTTON) || util::down(VK_RBUTTON) {
+                let pressed = util::down(VK_LBUTTON) || util::down(VK_RBUTTON);
+                self.peek_islands(pressed);
+                if pressed {
                     self.edge_since = None;
                     return;
                 }
@@ -967,6 +979,9 @@ impl App {
                     }
                     None => st.cover = None,
                 }
+                if t.as_ref().is_some_and(|t| t.playing && !t.title.is_empty() && st.track.as_ref().is_none_or(|was| was.title != t.title)) {
+                    st.track_until = Some(Instant::now() + Duration::from_millis(2800));
+                }
                 st.track = t;
                 self.dirty |= topic::MEDIA;
             }
@@ -1012,6 +1027,12 @@ impl App {
                             s.raise();
                         }
                     }
+                }
+            }
+            Msg::Behind(n, found) => {
+                if n == self.asked {
+                    self.behind.extend(found);
+                    self.settle_islands();
                 }
             }
             Msg::Windows(wins::Change::Moved) => self.after(Tick::Look, 60),
@@ -1305,6 +1326,7 @@ impl App {
     pub fn start_over(&mut self) {
         (self.shown, self.hover, self.pointer, self.focus, self.switch_cursor) = (Shown::default(), None, None, None, None);
         self.st.switch_hover = None;
+        self.st.islands.clear();
         self.grab = crate::input::Grab::None;
         self.gfx.recover();
         if self.build().is_ok() {
@@ -1367,7 +1389,7 @@ impl App {
     pub fn refresh_apps(&mut self) {
         if self.apps_at.is_none_or(|t| t.elapsed().as_secs() > 600) {
             self.apps_at = Some(Instant::now());
-            jobs::apps(&self.link);
+            jobs::apps(&self.link, self.st.cfg.games.exes.clone());
         }
     }
     /// Look at the apps again in `ms`, and twice more: Windows takes some seconds to put a new shortcut into its own
@@ -1529,44 +1551,7 @@ impl App {
             }
         }
         self.covered = covered;
-        // Adapt the top-center Dynamic Island to whatever window sits behind it.
-        if self.st.cfg.bar.dynamic_island && self.st.cfg.bar.adaptive_island && !self.game {
-            let mode = self
-                .screens
-                .iter()
-                .find(|s| !self.covered.contains(&s.m.id))
-                .map(|s| {
-                    let cx = s.m.x + s.m.w / 2;
-                    let half = (220.0 * s.scale).round() as i32;
-                    let h = (52.0 * s.scale).round() as i32;
-                    let zone = (cx - half, s.m.y, cx + half, s.m.y + h);
-                    let top = self
-                        .st
-                        .wins
-                        .iter()
-                        .filter(|w| w.monitor == s.m.id && !w.minimized)
-                        .map(|w| wins::top_kind(w.hwnd, s.m.id, zone, &w.exe))
-                        .find(|k| *k != wins::TopKind::Clear)
-                        .unwrap_or(wins::TopKind::Clear);
-                    match top {
-                        wins::TopKind::TopChrome => IslandMode::Tucked,
-                        wins::TopKind::Titlebar => IslandMode::Compact,
-                        wins::TopKind::Clear => IslandMode::Full,
-                    }
-                })
-                .unwrap_or(IslandMode::Full);
-            if mode != self.st.island_mode {
-                self.st.island_mode = mode;
-                if mode == IslandMode::Full {
-                    self.st.island_peek = false;
-                }
-                self.dirty |= topic::PILL;
-            }
-        } else if self.st.island_mode != IslandMode::Full || self.st.island_peek {
-            self.st.island_mode = IslandMode::Full;
-            self.st.island_peek = false;
-            self.dirty |= topic::PILL;
-        }
+        self.adapt_islands();
         if let Some(lw) = &mut self.live_wall {
             lw.set_paused(!self.visible || !self.covered.is_empty());
         }
@@ -1580,6 +1565,130 @@ impl App {
             }
         }
     }
+    fn adapt_islands(&mut self) {
+        if self.game || !self.st.adaptive_island() {
+            if !self.st.islands.is_empty() {
+                self.st.islands.clear();
+                self.behind.clear();
+                self.dirty |= topic::PILL;
+            }
+            return;
+        }
+        self.asked += 1;
+        let mut ask: crate::jobs::Peeks = vec![];
+        for s in &self.screens {
+            let id = s.m.id;
+            if self.covered.contains(&id) {
+                self.behind.remove(&id);
+                if self.st.islands.remove(&id).is_some() {
+                    self.dirty |= topic::PILL;
+                }
+                continue;
+            }
+            let zone = Self::behind_zone(s);
+            let there: Vec<isize> = self.st.wins.iter().filter(|w| !w.minimized && wins::occupies(w.hwnd, id, zone)).map(|w| w.hwnd).collect();
+            if there.is_empty() {
+                self.behind.insert(id, Some(Default::default()));
+            } else {
+                ask.push((id, zone, there));
+            }
+        }
+        if !ask.is_empty() {
+            let _ = self.to.behind.send((self.asked, ask));
+        }
+        self.settle_islands();
+    }
+    /// The part of a screen the island may lie over, on the desktop.
+    fn behind_zone(s: &Overlay) -> behind::Zone {
+        let cx = s.m.x + s.m.w / 2;
+        let half = (220.0 * s.scale).round() as i32;
+        (cx - half, s.m.y, cx + half, s.m.y + (52.0 * s.scale).round() as i32)
+    }
+    /// Give each island the largest shape that covers nothing worth reading.
+    fn settle_islands(&mut self) {
+        if self.game || !self.st.adaptive_island() {
+            return;
+        }
+        let now = Instant::now();
+        let mut recheck = None;
+        for s in &self.screens {
+            let id = s.m.id;
+            if self.covered.contains(&id) {
+                continue;
+            }
+            // Until the first answer it stays as it is.
+            let Some(room) = self.behind.get(&id) else { continue };
+            let current = self.st.islands.get(&id).map(|i| i.mode);
+            let next = match room {
+                Some(strip) => {
+                    let fits = |mode: IslandMode| {
+                        let (w, h) = s.pill_room(&self.st, mode);
+                        // It takes more room to grow than to stay, or it would flicker at the limit.
+                        let air = if current.is_some_and(|c| c <= mode) { 4.0 } else { 10.0 } * s.scale;
+                        strip.fits(w + air * 2.0, h + 2.0 * s.scale)
+                    };
+                    [IslandMode::Rest, IslandMode::Compact].into_iter().find(|m| fits(*m)).unwrap_or(IslandMode::Tucked)
+                }
+                // Go by what the program is.
+                None => {
+                    let zone = Self::behind_zone(s);
+                    match self.st.wins.iter().filter(|w| !w.minimized).map(|w| wins::top_kind(w.hwnd, id, zone, &w.exe)).find(|k| *k != wins::TopKind::Clear) {
+                        Some(wins::TopKind::TopChrome) => IslandMode::Tucked,
+                        Some(wins::TopKind::Titlebar) => IslandMode::Compact,
+                        _ => IslandMode::Rest,
+                    }
+                }
+            };
+            let context = self.st.islands.entry(id).or_default();
+            let before = context.mode;
+            if let Some(t) = context.adapt(next, now) {
+                recheck = Some(recheck.map_or(t, |old: Instant| old.min(t)));
+            }
+            if context.mode != before {
+                self.dirty |= topic::PILL;
+            }
+        }
+        if let Some(t) = recheck {
+            self.at(Tick::Look, t);
+        }
+    }
+
+    fn watch_edges(&self) -> bool {
+        self.visible
+            && !self.game
+            && self.screens.iter().any(|s| {
+                let adaptive = self.st.islands.get(&s.m.id).is_some_and(|i| i.mode != IslandMode::Full);
+                !self.covered.contains(&s.m.id) && (s.side != Side::Here || adaptive)
+            })
+    }
+
+    /// Share the hidden bar's pointer sampling. A tucked pill has no input window
+    /// region: Windows sends tab clicks and drag gestures straight to the app.
+    fn peek_islands(&mut self, pressed: bool) {
+        let now = Instant::now();
+        let (px, py) = self.pointer();
+        let free = !pressed && matches!(self.grab, crate::input::Grab::None) && self.shown.panel.is_none() && self.shown.menu.is_none();
+        for s in &self.screens {
+            let id = s.m.id;
+            let Some(context) = self.st.islands.get(&id) else { continue };
+            if context.mode == IslandMode::Full {
+                continue;
+            }
+            let at = if free && s.side.shows(Island::Pill) && (context.peek || self.st.island_visual(id) != IslandMode::Full) {
+                let (x, y) = s.point(px - s.m.x, py - s.m.y);
+                s.island(Island::Pill).filter(|r| context.contains(*r, x, y)).map(|_| (x, y))
+            } else if pressed && context.peek {
+                // Keep controls under the cursor during a press.
+                continue;
+            } else {
+                None
+            };
+            if self.st.islands.get_mut(&id).is_some_and(|i| i.point(at, now)) {
+                self.dirty |= topic::PILL;
+            }
+        }
+    }
+
     /// Show as much of the bar on each screen as is wanted there.
     pub fn aside(&mut self) {
         for n in 0..self.screens.len() {
@@ -1617,8 +1726,8 @@ impl App {
                 self.after(Tick::Look, 400);
             }
         }
-        if !self.game && self.screens.iter().any(|s| s.side != Side::Here && !self.covered.contains(&s.m.id)) {
-            self.later(Tick::Edge, 90);
+        if self.watch_edges() {
+            self.after(Tick::Edge, 90);
         } else {
             self.cancel(Tick::Edge);
             self.edge_since = None;
@@ -1787,6 +1896,7 @@ impl App {
         let _ = self.to.audio.send(audio::Cmd::Watch(watch));
         match w {
             What::Start => {
+                self.st.category = None;
                 self.st.drafts.insert(Field::Search, TextBox::default());
                 (self.st.results, self.st.selected) = (vec![], 0);
                 self.set_field(Some(Field::Search));
@@ -2253,6 +2363,10 @@ impl App {
         if was.feeds.github != now.feeds.github {
             self.st.github.clear();
             self.later(Tick::Github, 0);
+        }
+        if was.games.exes != now.games.exes {
+            self.apps_at = None;
+            self.refresh_apps();
         }
         if was.bar.pins != now.bar.pins || was.bar.hidden_apps != now.bar.hidden_apps {
             self.windows();

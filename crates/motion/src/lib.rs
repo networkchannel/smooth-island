@@ -207,7 +207,7 @@ impl Motion {
         if self.style == Style::Calm {
             Duration::ZERO
         } else {
-            self.time(360.0)
+            self.time(315.0)
         }
     }
     /// Light spreading from a click.
@@ -226,7 +226,7 @@ impl Motion {
     pub fn feedback(&self) -> Option<Spring> {
         self.spring(32.0, 1.0)
     }
-    /// Official Apple Dynamic Island expansion spring (response ~0.40s, dampingFraction ~0.72).
+    /// Deliberate expansion into an interactive panel.
     pub fn island_expand(&self) -> Option<Spring> {
         self.spring(15.5, 0.72)
     }
@@ -234,30 +234,46 @@ impl Motion {
     pub fn island_collapse(&self) -> Option<Spring> {
         self.spring(19.5, 0.86)
     }
-    /// Fluid morphing spring between Dynamic Island states (Idle / Media / Timer / Volume / Toast).
-    pub fn island_morph(&self) -> Option<Spring> {
-        self.spring(17.0, 0.75)
+    /// The island changing shape on its own. It swells a touch past its size and settles;
+    /// on the way back it is quicker and all but still.
+    pub fn island_morph(&self, growing: bool) -> Option<Spring> {
+        if growing {
+            self.spring(17.5, 0.74)
+        } else {
+            self.spring(22.0, 0.90)
+        }
     }
     /// Secondary squash-and-stretch impulse spring for Dynamic Island jelly feel.
     pub fn island_jelly(&self, expand: bool) -> Option<Spring> {
+        if self.style == Style::Calm {
+            return None;
+        }
         self.spring(if expand { 20.0 } else { 22.0 }, if expand { 0.58 } else { 0.70 })
     }
     /// Taskbar island entrance spring.
     pub fn bar_open(&self, near: f32) -> Option<Spring> {
-        self.spring(22.0 + 2.0 * near, 0.88 - 0.04 * near)
+        self.spring(26.0 + 2.0 * near, 0.94 - 0.04 * near)
+    }
+    /// Reflow and running indicators move together without overshooting their slot.
+    pub fn bar_slide(&self) -> Option<Spring> {
+        self.spring(26.0, 1.0)
     }
     /// Taskbar island exit spring: smooth deceleration without bounce.
     pub fn bar_close(&self) -> Option<Spring> {
-        self.spring(24.0, 0.98)
+        self.spring(30.0, 1.0)
     }
     pub fn bar_fade_in(&self) -> Duration {
         self.time(130.0)
     }
     pub fn bar_fade_out(&self) -> Duration {
-        self.time(150.0)
+        self.time(120.0)
     }
     pub fn bar_wave(&self, far: f32) -> Duration {
-        self.time((far / 22.0).clamp(0.0, 35.0))
+        if self.style == Style::Calm {
+            Duration::ZERO
+        } else {
+            self.time((far / 30.0).clamp(0.0, 24.0))
+        }
     }
 }
 
@@ -323,6 +339,35 @@ mod tests {
     }
 
     #[test]
+    fn island_morph_is_lively_and_respects_motion_preferences() {
+        let m = Motion::default();
+        let open = m.island_morph(true).unwrap();
+        let close = m.island_morph(false).unwrap();
+        assert!(open.overshoot() > 0.02 && open.overshoot() < 0.05);
+        assert!(open.sample(0.0, 0.0, 1.0, 0.20).0 > 0.95);
+        assert!(close.overshoot() < 0.005);
+        assert!(close.omega > open.omega);
+        for growing in [true, false] {
+            assert!(Motion { reduced: true, ..m }.island_morph(growing).is_none());
+            assert_eq!(Motion { style: Style::Calm, ..m }.island_morph(growing).unwrap().overshoot(), 0.0);
+        }
+    }
+
+    #[test]
+    fn bar_stops_at_its_slot_and_respects_calm_and_reduced_motion() {
+        let normal = Motion::default();
+        for speed in [Speed::Relaxed, Speed::Normal, Speed::Snappy] {
+            let m = Motion { speed, ..normal };
+            assert_eq!(m.bar_slide().unwrap().overshoot(), 0.0);
+            assert_eq!(m.bar_close().unwrap().overshoot(), 0.0);
+            assert!(m.bar_open(1.0).unwrap().overshoot() < 0.002);
+            assert!(m.bar_wave(2000.0) < m.bar_fade_in());
+        }
+        let calm = Motion { style: Style::Calm, ..normal };
+        assert!(calm.bar_wave(900.0).is_zero());
+        assert!(Motion { reduced: true, ..normal }.bar_slide().is_none());
+    }
+    #[test]
     fn dynamic_island_springs_match_jelly_physics() {
         let springy = Motion::default();
         let ov = springy.island_expand().unwrap().overshoot();
@@ -333,7 +378,7 @@ mod tests {
         let calm = Motion { style: Style::Calm, ..Default::default() };
         assert_eq!(calm.island_expand().unwrap().overshoot(), 0.0);
         assert_eq!(calm.island_collapse().unwrap().overshoot(), 0.0);
-        assert_eq!(calm.island_jelly(true).unwrap().overshoot(), 0.0);
+        assert!(calm.island_jelly(true).is_none());
         assert_eq!(calm.bar_open(1.0).unwrap().overshoot(), 0.0);
         assert_eq!(calm.bar_close().unwrap().overshoot(), 0.0);
         let reduced = Motion { reduced: true, ..Default::default() };
