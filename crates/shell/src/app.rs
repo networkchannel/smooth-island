@@ -44,6 +44,8 @@ pub enum Tick {
     Windows,
     /// Is anything covering a screen?
     Look,
+    /// Has the pointer moved since a player was left alone with its video?
+    Watch,
     Cover,
     Tip,
     /// The pointer left a preview.
@@ -213,6 +215,8 @@ pub struct App {
     // The world outside.
     /// Screens covered by something that is full screen, and those where a window reaches the bar.
     pub covered: Vec<isize>,
+    /// The screen a player fills with a video, its window, and where the pointer rests.
+    watching: Option<(isize, isize, (i32, i32))>,
     /// Windows hide all of the desktop.
     unseen: bool,
     reached: Vec<isize>,
@@ -345,6 +349,7 @@ impl App {
             active: false,
             tray_menu: None,
             covered: vec![],
+            watching: None,
             unseen: false,
             reached: vec![],
             revealed: None,
@@ -673,6 +678,11 @@ impl App {
                 // Pages change and scroll without a word.
                 let watched = self.behind.values().any(|b| b.as_ref().is_none_or(|s| !s.clear()));
                 self.after(Tick::Look, if watched { 1000 } else { 2000 });
+            }
+            Tick::Watch => {
+                if self.watch_player() {
+                    self.look_around();
+                }
             }
             Tick::Cover => taskbar::cover_again(),
             Tick::Tip => self.show_tip(),
@@ -1793,6 +1803,13 @@ impl App {
             }
             self.dirty |= topic::CLOCK;
         }
+        // After the game was looked for: a player is none.
+        self.watch_player();
+        if let Some((m, ..)) = self.watching {
+            if !covered.contains(&m) {
+                covered.push(m);
+            }
+        }
         if let Some(m) = self.revealed {
             // Shown by the pointer at the edge; hidden again once the pointer is elsewhere.
             let (near, over_soft) = if !covered.contains(&m) {
@@ -1847,6 +1864,42 @@ impl App {
                 }
             }
         }
+    }
+    /// Spotify and others show a video all over their maximised window once the pointer rests, without
+    /// telling Windows that it is full screen. Says whether that began or ended.
+    fn watch_player(&mut self) -> bool {
+        let was = self.watching.map(|w| w.0);
+        let front = wins::foreground();
+        let pointer = self.pointer();
+        let used = self.shown.panel.is_some() || self.shown.menu.is_some() || !matches!(self.grab, crate::input::Grab::None);
+        let place = if self.game || self.run.hands_off || used { None } else { self.player_all_over(front) };
+        self.watching = place.and_then(|m| match self.watching {
+            Some((on, h, at)) if (on, h) == (m, front) => still(at, pointer).then_some((on, h, at)),
+            _ => {
+                let near = self.screens.iter().any(|s| s.m.id == m && self.near(s));
+                (!near && util::idle_ms() >= RESTS).then_some((m, front, pointer))
+            }
+        });
+        if self.watching.is_some() {
+            self.later(Tick::Watch, 90);
+        } else if place.is_some() {
+            self.later(Tick::Watch, (RESTS.saturating_sub(util::idle_ms()) as u64).max(250));
+        } else {
+            self.cancel(Tick::Watch);
+        }
+        self.watching.map(|w| w.0) != was
+    }
+    /// The screen that the window in front fills, if it belongs to the player of what is playing.
+    /// Browsers are left out: their videos do go full screen.
+    fn player_all_over(&self, front: isize) -> Option<isize> {
+        let t = self.st.track.as_ref().filter(|t| t.playing && !t.app.is_empty())?;
+        let w = self.st.wins.iter().find(|w| w.hwnd == front && !w.minimized)?;
+        let owner = self.st.owner.get(&w.hwnd)?;
+        smooth_core::tasks::media_owner(&t.app, std::iter::once((owner.as_str(), w.aumid.as_str(), w.exe.as_str())))?;
+        if wins::classify_top_app(&w.exe, "") == wins::TopKind::TopChrome {
+            return None;
+        }
+        wins::fills(front)
     }
     fn adapt_islands(&mut self) {
         if self.game || !self.st.adaptive_island() {
@@ -2849,6 +2902,13 @@ impl App {
     }
 }
 
+/// How long the pointer rests, in milliseconds, before a player counts as being watched.
+const RESTS: u32 = 2500;
+/// Whether the pointer is where it was, but for the trembling of a sensitive mouse.
+fn still(a: (i32, i32), b: (i32, i32)) -> bool {
+    (a.0 - b.0).abs() <= 4 && (a.1 - b.1).abs() <= 4
+}
+
 /// Whether Smooth should step aside for a game.
 /// While already stepped aside, keep hands off as long as a native Windows shell overlay (Start
 /// menu, Search, Task View) holds foreground focus so a second `Win` press closes the native menu
@@ -2885,6 +2945,12 @@ fn active_levels(listening: bool, playing: bool, incoming: [f32; os::audio::BAND
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_trembling_mouse_does_not_end_a_video() {
+        assert!(still((500, 500), (503, 496)));
+        assert!(!still((500, 500), (505, 500)));
+        assert!(!still((500, 500), (500, 440)));
+    }
     #[test]
     fn step_aside_survives_native_start_menu_until_focus_leaves() {
         // Enter game mode when a fullscreen game covers a screen.

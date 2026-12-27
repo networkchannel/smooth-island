@@ -3,6 +3,13 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Smooth: what they will notice, in plain words.
 
+## 0.6.107
+
+### Fixed
+
+- The Dynamic Island and the bar no longer lie over a video that Spotify or another player shows all over its maximised window. They leave once the
+  mouse has rested for a moment, and are back as soon as it moves.
+
 ## 0.6.106
 
 ### New
