@@ -64,6 +64,7 @@ impl App {
                 // Automatic checks only pretend to have a pointer, so Windows says it is not here.
                 if matches!(self.grab, Grab::None) && !self.run.hands_off {
                     if let Some(n) = self.index(h) {
+                        self.screens[n].sparkle_pointer(None);
                         self.point(n, None);
                     }
                     if self.revealed.is_some() {
@@ -113,6 +114,7 @@ impl App {
         }
         self.at_the_edge(n);
         let (x, y) = self.screens[n].desktop_point(sx, sy);
+        self.screens[n].sparkle_pointer(Some((x, y)));
         match &self.grab {
             Grab::None => {
                 self.point(n, Some((x, y)));
@@ -348,6 +350,9 @@ impl App {
             return self.let_go();
         }
         let (x, y) = self.screens[n].desktop_point(sx, sy);
+        if button == Button::Left {
+            self.screens[n].sparkle_click((x, y), Instant::now());
+        }
         self.point(n, Some((x, y)));
         self.hide_tip();
         self.show_focus(None);
@@ -555,6 +560,7 @@ impl App {
                 }
             }
             Slide::Tint => self.set(|c| c.look.tint = 0.3 + 0.65 * v),
+            Slide::SparkleDuration => self.set(|c| c.look.sparkle_duration = (0.5 + (v * 11.0).round() * 0.5).clamp(0.5, 6.0)),
             Slide::IconSize => self.set(|c| c.bar.icon_size = (Bar::ICON_SIZE_MIN + (Bar::ICON_SIZE_MAX - Bar::ICON_SIZE_MIN) * v).round()),
         }
     }

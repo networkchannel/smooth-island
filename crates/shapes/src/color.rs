@@ -140,6 +140,8 @@ pub struct Palette {
     /// The opaque fallback when Windows' transparency effects are off.
     pub solid: Color,
     pub rim: Color,
+    /// Optional deep base colour for the Dynamic Island capsule (set by Sparkle themes).
+    pub capsule: Option<Color>,
     pub good: Color,
     pub warn: Color,
     pub bad: Color,
@@ -169,6 +171,7 @@ impl Palette {
                 tint: (base.alpha(strength), deep.alpha((strength + 0.08).min(0.97))),
                 solid: Color::from_hsl(h, 0.10, 0.09),
                 rim: Color::WHITE.alpha(0.16),
+                capsule: None,
                 good: rgb(0x4ade80),
                 warn: rgb(0xfbbf24),
                 bad: rgb(0xf87171),
@@ -197,10 +200,41 @@ impl Palette {
                 tint: (base.alpha(strength), base.mix(Color::from_hsl(h, 0.35, 0.9), 0.6).alpha((strength + 0.06).min(0.97))),
                 solid: Color::from_hsl(h, 0.16, 0.95),
                 rim: Color::WHITE.alpha(0.7),
+                capsule: None,
                 good: rgb(0x16a34a),
                 warn: rgb(0xb45309),
                 bad: rgb(0xdc2626),
             }
+        }
+    }
+
+    pub fn sparkle(base: Color, deep: Color, solid: Color, text: Color, accent: Color, line_tint: Color, strength: f32) -> Self {
+        let strength = strength.clamp(0.3, 0.95);
+        // Sparkle's deep jewel-tone palettes keep enough body to stay vivid on liquid glass too.
+        let top_a = (strength + 0.14).min(0.95);
+        let bot_a = (strength + 0.22).min(0.97);
+        let on_accent = if accent.contrast(rgb(0x101014)) >= accent.contrast(Color::WHITE) { rgb(0x101014) } else { Color::WHITE };
+        let capsule = deep.mix(Color::BLACK, 0.45).alpha(1.0);
+        Self {
+            dark: true,
+            text,
+            dim: text.alpha(0.72),
+            faint: text.alpha(0.48),
+            card: line_tint.mix(Color::WHITE, 0.35).alpha(0.08),
+            track: line_tint.mix(Color::WHITE, 0.30).alpha(0.14),
+            well: Color::BLACK.alpha(0.24),
+            raised: line_tint.mix(Color::WHITE, 0.28).alpha(0.21),
+            glow: accent.alpha(0.12),
+            line: line_tint.alpha(0.24),
+            accent,
+            on_accent,
+            tint: (base.alpha(top_a), deep.alpha(bot_a)),
+            solid,
+            rim: line_tint.alpha(0.34),
+            capsule: Some(capsule),
+            good: rgb(0x4ade80),
+            warn: rgb(0xfbbf24),
+            bad: rgb(0xf87171),
         }
     }
 }
@@ -241,6 +275,20 @@ mod tests {
                 assert!(p.text.contrast(p.solid) > 7.0);
                 assert!(p.on_accent.contrast(p.accent) > 3.0, "hue {h} dark {dark}: {}", p.on_accent.contrast(p.accent));
             }
+        }
+    }
+    #[test]
+    fn sparkle_palettes_are_readable() {
+        let presets = [
+            (rgb(0x151515), rgb(0x101010), rgb(0x151515), rgb(0xf3f3f3), rgb(0xd0d0da), rgb(0x9899a6)),
+            (rgb(0x092870), rgb(0x040d2b), rgb(0x061945), rgb(0xe8f3ff), rgb(0x508eff), rgb(0x80baff)),
+            (rgb(0x1e1149), rgb(0x100d2b), rgb(0x190d45), rgb(0xf0eaff), rgb(0xad96ff), rgb(0xb4adff)),
+            (rgb(0x430909), rgb(0x1b090b), rgb(0x2d0b0c), rgb(0xffeae2), rgb(0xff6951), rgb(0xff8067)),
+        ];
+        for (base, deep, solid, text, accent, line_tint) in presets {
+            let p = Palette::sparkle(base, deep, solid, text, accent, line_tint, 0.62);
+            assert!(p.text.contrast(p.solid) > 7.0);
+            assert!(p.on_accent.contrast(p.accent) > 3.0);
         }
     }
 }

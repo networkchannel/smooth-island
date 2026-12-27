@@ -220,7 +220,53 @@ fn rows(l: &mut List, p: Page) {
         }
         Page::Look => {
             l.section(tr("Glass"));
-            l.pick(tr("Theme"), "", picks!(cfg.look.theme, look.theme; tr("Dark") => Theme::Dark, tr("Light") => Theme::Light, tr("Like Windows") => Theme::Auto));
+            let theme_pick = |t: Theme| -> Pick<'static> {
+                let label = match t {
+                    Theme::Dark => tr("Dark"),
+                    Theme::Light => tr("Light"),
+                    Theme::Auto => tr("Like Windows"),
+                };
+                (
+                    label,
+                    !cfg.look.sparkle_active() && cfg.look.theme == t,
+                    Rc::new(move |c: &mut Config| {
+                        c.look.clear_sparkle();
+                        c.look.theme = t;
+                    }),
+                )
+            };
+            l.pick(tr("Theme"), "", &[theme_pick(Theme::Dark), theme_pick(Theme::Light), theme_pick(Theme::Auto)]);
+            let sparkle_colors = cfg.look.effective_sparkle_colors();
+            sparkle_colors_row(l, &sparkle_colors);
+            if !sparkle_colors.is_empty() {
+                let fade_on = sparkle_colors.len() > 1 && cfg.look.sparkle_fade;
+                let fade_sub = if sparkle_colors.len() <= 1 { tr("Enable to add a second colour") } else { tr("Smooth transition between selected Sparkle colours") };
+                l.switch(tr("Fade"), fade_sub, fade_on, Act::Set(Rc::new(move |c| c.look.set_sparkle_fade(!fade_on))));
+                if fade_on {
+                    l.toggle(tr("Animate fade"), tr("Turn off for a static gradient"), cfg.look.sparkle_animate_fade, |c| c.look.sparkle_animate_fade ^= true);
+                    if cfg.look.sparkle_animate_fade {
+                        l.pick(tr("Fade mode"), "", picks!(cfg.look.sparkle_directional, look.sparkle_directional; tr("Uniform") => false, tr("Directional") => true));
+                    }
+                    if !cfg.look.sparkle_animate_fade || cfg.look.sparkle_directional {
+                        sparkle_direction_row(l, cfg.look.sparkle_direction);
+                    }
+                    if cfg.look.sparkle_animate_fade {
+                        let dur = cfg.look.sparkle_duration.clamp(0.5, 6.0);
+                        if let Some(q) = l.row(tr("Duration"), "", 244.0) {
+                            let label = format!("{dur:.1} s");
+                            let lw = l.ui.p.measure(&label, 12.5, 600) + 4.0;
+                            l.ui.text(&label, rect(q.right() - lw, q.y, lw, q.h), 12.5, 600, l.ui.c.dim);
+                            let r = rect(q.right() - 244.0, q.cy() - 15.0, 186.0, 30.0);
+                            l.ui.slider(r, ((dur - 0.5) / 5.5).clamp(0.0, 1.0), None, tr("Duration"), Slide::SparkleDuration);
+                        }
+                    }
+                }
+                l.toggle(tr("Contour lines"), tr("Topographic curves in the background"), cfg.look.sparkle_lines, |c| c.look.sparkle_lines ^= true);
+                if cfg.look.sparkle_lines {
+                    l.toggle(tr("Animate background"), tr("Keep the lines moving continuously"), cfg.look.sparkle_animate_lines, |c| c.look.sparkle_animate_lines ^= true);
+                    l.toggle(tr("React to cursor"), tr("Distort lines near the pointer and ripple on click"), cfg.look.sparkle_cursor, |c| c.look.sparkle_cursor ^= true);
+                }
+            }
             l.pick(
                 tr("Background"),
                 tr("Live blurs what is behind; wallpaper costs less"),
@@ -552,6 +598,109 @@ fn rows(l: &mut List, p: Page) {
 /// Limits from anywhere, in the format of `usage::own`.
 const EXAMPLE: &str = r#"{"name": "Budget", "windows": [{"label": "Tokens", "used": 40, "of": 200, "resets_at": "2027-02-01", "minutes": 43200}]}"#;
 
+/// Official Sparkle project repository opened from the Sparkle themes card.
+const SPARKLE_PROJECT_URL: &str = "https://github.com/lowserzeditexe-lab/Sparkle";
+
+fn sparkle_colors_row(l: &mut List, selected: &[SparkleTheme]) {
+    let r = l.a.cut_top(108.0).inset(0.0, 3.0);
+    if l.dry {
+        return;
+    }
+    let c = l.ui.c;
+    l.ui.p.fill(r, ROW_RADIUS, c.card);
+    let q = r.inset(ROW_PAD, 0.0);
+    let title = tr("Sparkle themes");
+    let count = format!("{} / 4", selected.len());
+    let badge = rect(q.right() - 48.0, r.y + 10.0, 48.0, 22.0);
+    l.ui.p.fill(badge, 11.0, c.well);
+    l.ui.center(&count, badge, 11.5, 600, if selected.is_empty() { c.faint } else { c.text });
+    let tw = l.ui.p.measure(title, 13.5, 400);
+    l.ui.text(title, rect(q.x, r.y + 10.0, tw + 2.0, 20.0), 13.5, 400, c.text);
+
+    // Redirect pill to the Sparkle project right beside the title.
+    let link_label = tr("Sparkle project");
+    let lw = l.ui.p.measure(link_label, 11.5, 600);
+    let max_link_w = (badge.x - (q.x + tw + 10.0) - 10.0).max(0.0);
+    let pill_w = (10.0 + 12.0 + 5.0 + lw + 6.0 + 9.0 + 9.0).min(max_link_w);
+    if pill_w >= 48.0 {
+        let link_r = rect(q.x + tw + 10.0, r.y + 9.0, pill_w, 22.0);
+        l.ui.p.fill(link_r, 11.0, c.well);
+        l.ui.p.stroke(link_r, 11.0, 1.0, c.accent.alpha(0.38));
+        l.ui.p.icon(g::LINK, rect(link_r.x + 8.0, link_r.y, 12.0, link_r.h), 11.0, c.accent);
+        let text_w = (pill_w - 42.0).max(0.0);
+        l.ui.text(link_label, rect(link_r.x + 25.0, link_r.y, text_w, link_r.h), 11.5, 600, c.text);
+        l.ui.p.arrow(link_r.right() - 12.0, link_r.cy(), 45.0, 3.6, 1.35, c.accent);
+        let s = l.ui.spot(link_r, link_label, 11.0, Act::Url(SPARKLE_PROJECT_URL.into()));
+        s.detail = SPARKLE_PROJECT_URL.into();
+    }
+
+    let sub = if selected.is_empty() { tr("Overrides dark and light with a Sparkle palette").to_string() } else { selected.iter().map(|t| tr(t.label())).collect::<Vec<_>>().join(" · ") };
+    l.ui.text(&sub, rect(q.x, r.y + 32.0, q.w - 58.0, 18.0), 12.0, 400, c.faint);
+
+    let bar = rect(q.x, r.y + 56.0, q.w, 34.0);
+    l.ui.p.fill(bar, 11.0, c.well);
+    let items = [SparkleTheme::None, SparkleTheme::Obsidian, SparkleTheme::Lapis, SparkleTheme::Amethyst, SparkleTheme::Scarlet];
+    let cells = bar.inset(3.0, 3.0).columns(items.len(), 4.0);
+    for (item, cell) in items.into_iter().zip(cells) {
+        let on = if item == SparkleTheme::None { selected.is_empty() } else { selected.contains(&item) };
+        let label = tr(item.label());
+        if on {
+            l.ui.p.fill(cell, 8.5, c.raised);
+            let ring = item.swatch().unwrap_or(c.accent).alpha(0.88);
+            l.ui.p.stroke(cell, 8.5, 1.25, ring);
+        }
+        let weight = if on { 600 } else { 400 };
+        let fg = if on { c.text } else { c.dim };
+        if let Some(sw) = item.swatch() {
+            let dot = 9.0;
+            let gap = 6.0;
+            let tw = l.ui.p.measure(label, 12.5, weight).min(cell.w - dot - gap - 8.0).max(0.0);
+            let total = dot + gap + tw;
+            let x = cell.cx() - total / 2.0;
+            l.ui.p.circle(x + dot / 2.0, cell.cy(), dot / 2.0, sw);
+            l.ui.text(label, rect(x + dot + gap, cell.y, tw + 2.0, cell.h), 12.5, weight, fg);
+        } else {
+            l.ui.center(label, cell.inset(4.0, 0.0), 12.5, weight, fg);
+        }
+        let act = if item == SparkleTheme::None { Act::Set(Rc::new(|cfg| cfg.look.clear_sparkle())) } else { Act::Set(Rc::new(move |cfg| cfg.look.toggle_sparkle_color(item))) };
+        let s = l.ui.spot(cell, label, 8.5, act);
+        s.role = if item == SparkleTheme::None { Role::Radio(on) } else { Role::Toggle(on) };
+        s.detail = title.into();
+    }
+}
+
+fn sparkle_direction_row(l: &mut List, current: u16) {
+    let r = l.a.cut_top(92.0).inset(0.0, 3.0);
+    if l.dry {
+        return;
+    }
+    let c = l.ui.c;
+    l.ui.p.fill(r, ROW_RADIUS, c.card);
+    let q = r.inset(ROW_PAD, 0.0);
+    let title = tr("Direction");
+    let dirs: [(u16, &str); 8] = [(0, tr("Up")), (45, tr("Up right")), (90, tr("Right")), (135, tr("Down right")), (180, tr("Down")), (225, tr("Down left")), (270, tr("Left")), (315, tr("Up left"))];
+    let snapped = ((current + 22) / 45 * 45) % 360;
+    let active_label = dirs.iter().find(|(d, _)| *d == snapped).map_or(tr("Right"), |(_, s)| *s);
+    let lw = l.ui.p.measure(active_label, 12.5, 600) + 4.0;
+    l.ui.text(title, rect(q.x, r.y + 10.0, q.w - lw - 12.0, 20.0), 13.5, 400, c.text);
+    l.ui.text(active_label, rect(q.right() - lw, r.y + 10.0, lw, 20.0), 12.5, 600, c.accent);
+
+    let bar = rect(q.x, r.y + 40.0, q.w, 34.0);
+    l.ui.p.fill(bar, 11.0, c.well);
+    let cells = bar.inset(3.0, 3.0).columns(dirs.len(), 4.0);
+    for ((deg, label), cell) in dirs.into_iter().zip(cells) {
+        let on = snapped == deg;
+        if on {
+            l.ui.p.fill(cell, 8.5, c.raised);
+            l.ui.p.stroke(cell, 8.5, 1.25, c.accent.alpha(0.85));
+        }
+        l.ui.p.arrow(cell.cx(), cell.cy(), deg as f32, 6.2, if on { 1.8 } else { 1.45 }, if on { c.text } else { c.dim });
+        let s = l.ui.spot(cell, label, 8.5, Act::Set(Rc::new(move |cfg| cfg.look.sparkle_direction = deg)));
+        s.role = Role::Radio(on);
+        s.detail = title.into();
+    }
+}
+
 fn accent(l: &mut List) {
     let st = l.ui.st;
     let cur = st.cfg.look.accent.clone();
@@ -568,7 +717,8 @@ fn accent(l: &mut List) {
             _ => "",
         };
         let own = st.look.accent.filter(|_| *hex == "windows").map(|c| smooth_core::color::readable(smooth_core::color::rgb(c)));
-        let col = own.or(smooth_core::color::Color::parse(hex)).unwrap_or(st.accent);
+        let auto_col = st.cfg.look.sparkle_default_accent().unwrap_or(st.accent);
+        let col = own.or(smooth_core::color::Color::parse(hex)).unwrap_or(auto_col);
         l.ui.p.circle(r.cx(), r.cy(), 10.0, col);
         if !letter.is_empty() {
             l.ui.center(letter, r, 11.0, 600, smooth_core::color::rgb(0x101014));

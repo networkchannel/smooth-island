@@ -184,6 +184,7 @@ pub struct Overlay {
     /// Something is full screen here, and the edge belongs to it.
     kept_off: bool,
     hide_at: Option<Instant>,
+    sparkle_paused: bool,
 }
 
 impl Overlay {
@@ -245,6 +246,7 @@ impl Overlay {
             unseen: false,
             kept_off: false,
             hide_at: None,
+            sparkle_paused: false,
         };
         win::visible(show, true);
         win::visible(input, true);
@@ -287,7 +289,8 @@ impl Overlay {
             None => Backdrop::Live,
         };
         let strength = Self::shadow(st);
-        self.style = GlassStyle::new(&self.gfx, backdrop, self.scale, strength)?.liquid(st.cfg.look.glass == Glass::Liquid);
+        let tint = smooth_compose::glass::tint(st.cfg.look.tint, st.cfg.look.glass == Glass::Liquid);
+        self.style = GlassStyle::new(&self.gfx, backdrop, self.scale, strength)?.liquid(st.cfg.look.glass == Glass::Liquid).sparkle(st.cfg.look.sparkle_look(tint, motion.reduced));
         let cx = Cx { gfx: &self.gfx, st, motion, ctx: self.ctx, scale: self.scale };
         for (i, s) in &mut self.bar {
             if matches!(s.what, What::Island(_)) {
@@ -976,7 +979,13 @@ impl Overlay {
                 next = Some(next.map_or(t, |n| n.min(t)));
             }
         };
-        for s in self.bar.iter_mut().map(|b| &mut b.1).chain([&mut self.pop, &mut self.sheet, &mut self.menu, &mut self.tip, &mut self.cargo].into_iter().flatten()) {
+        for (i, s) in &mut self.bar {
+            let hidden = self.sparkle_paused || !self.side.shows(*i) || (self.side == Side::Gone && self.hide_at.is_none());
+            s.glass.set_sparkle_paused(hidden);
+            soon(s.tick(now));
+        }
+        for s in [&mut self.pop, &mut self.sheet, &mut self.menu, &mut self.tip, &mut self.cargo].into_iter().flatten() {
+            s.glass.set_sparkle_paused(self.sparkle_paused);
             soon(s.tick(now));
         }
         self.leaving.retain_mut(|(s, c)| {
@@ -1013,6 +1022,38 @@ impl Overlay {
         }
         soon(self.hide_at);
         next
+    }
+    pub fn sparkle_pointer(&self, at: Option<(f32, f32)>) {
+        for (i, s) in &self.bar {
+            let local = at.filter(|_| self.side.shows(*i)).and_then(|(x, y)| s.local(x, y));
+            s.glass.sparkle_pointer(local);
+        }
+        for s in [&self.pop, &self.sheet, &self.menu, &self.tip, &self.cargo].into_iter().flatten() {
+            s.glass.sparkle_pointer(at.and_then(|(x, y)| s.local(x, y)));
+        }
+    }
+    pub fn sparkle_click(&self, at: (f32, f32), now: Instant) {
+        for (i, s) in &self.bar {
+            if self.side.shows(*i) {
+                if let Some(local) = s.local(at.0, at.1) {
+                    s.glass.sparkle_click(local, now);
+                }
+            }
+        }
+        for s in [&self.pop, &self.sheet, &self.menu, &self.tip, &self.cargo].into_iter().flatten() {
+            if let Some(local) = s.local(at.0, at.1) {
+                s.glass.sparkle_click(local, now);
+            }
+        }
+    }
+    pub fn set_sparkle_paused(&mut self, paused: bool) {
+        self.sparkle_paused = paused;
+        for (i, s) in &self.bar {
+            s.glass.set_sparkle_paused(paused || !self.side.shows(*i));
+        }
+        for s in [&self.pop, &self.sheet, &self.menu, &self.tip, &self.cargo].into_iter().flatten() {
+            s.glass.set_sparkle_paused(paused);
+        }
     }
     pub fn raise(&self) {
         if self.side != Side::Gone {

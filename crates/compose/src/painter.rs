@@ -223,6 +223,15 @@ impl<'a> Painter<'a> {
     pub fn shared(&self) -> &'a Shared {
         &self.gfx.shared
     }
+    pub(crate) fn dc(&self) -> &'a ID2D1DeviceContext {
+        self.dc
+    }
+    pub(crate) fn gfx(&self) -> &'a Gfx {
+        self.gfx
+    }
+    pub(crate) fn round_stroke(&self) -> &'a ID2D1StrokeStyle {
+        &self.gfx.shared.round
+    }
     pub fn area(&self) -> Rect {
         rect(0.0, 0.0, self.size.0, self.size.1)
     }
@@ -313,6 +322,30 @@ impl<'a> Painter<'a> {
     pub fn ring(&self, x: f32, y: f32, radius: f32, width: f32, value: f32, col: Color, track: Color) {
         self.arc(x, y, radius, width, 0.0, 1.0, track);
         self.arc(x, y, radius, width, 0.0, value.clamp(0.0, 1.0), col);
+    }
+    /// Crisp directional arrow centred at `(cx, cy)` pointing along `deg` (`0` = up, clockwise).
+    pub fn arrow(&self, cx: f32, cy: f32, deg: f32, radius: f32, width: f32, col: Color) {
+        let rad = deg.to_radians();
+        let (dx, dy) = (rad.sin(), -rad.cos());
+        let (px, py) = (-dy, dx);
+        let tip = v2(cx + dx * radius, cy + dy * radius);
+        let tail = v2(cx - dx * radius, cy - dy * radius);
+        let head = radius * 0.72;
+        let wing = radius * 0.62;
+        let left = v2(tip.X - dx * head + px * wing, tip.Y - dy * head + py * wing);
+        let right = v2(tip.X - dx * head - px * wing, tip.Y - dy * head - py * wing);
+        let g = self.path(|s| unsafe {
+            s.BeginFigure(tail, D2D1_FIGURE_BEGIN_HOLLOW);
+            s.AddLine(tip);
+            s.EndFigure(D2D1_FIGURE_END_OPEN);
+            s.BeginFigure(left, D2D1_FIGURE_BEGIN_HOLLOW);
+            s.AddLine(tip);
+            s.AddLine(right);
+            s.EndFigure(D2D1_FIGURE_END_OPEN);
+        });
+        if let (Some(g), Some(b)) = (g, self.brush(col)) {
+            unsafe { self.dc.DrawGeometry(&g, &b, width, &self.gfx.shared.round) }
+        }
     }
     /// A smooth line through `values` (0..=1, left to right), optionally with a soft fill below.
     pub fn chart(&self, a: Rect, values: &[f32], width: f32, col: Color, fill: bool) {

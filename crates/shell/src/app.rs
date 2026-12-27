@@ -929,6 +929,9 @@ impl App {
             Ev::Visible(on) => {
                 self.screen_time();
                 self.visible = on;
+                for s in &mut self.screens {
+                    s.set_sparkle_paused(!on);
+                }
                 if let Some(lw) = &mut self.live_wall {
                     lw.set_paused(!on || self.unseen);
                 }
@@ -1372,11 +1375,10 @@ impl App {
             Theme::Light => false,
             Theme::Auto => sys.dark,
         };
-        let accent = match cfg.look.accent.as_str() {
+        let explicit_accent = match cfg.look.accent.as_str() {
             "windows" => sys.accent.map(|c| smooth_core::color::readable(smooth_core::color::rgb(c))),
             c => Color::parse(c),
         };
-        let accent = accent.unwrap_or(self.st.accent);
         self.motion = Motion {
             style: if cfg.look.style == MotionStyle::Calm { Style::Calm } else { Style::Springy },
             speed: match cfg.look.speed {
@@ -1390,7 +1392,11 @@ impl App {
                 Animations::Auto => !sys.animations,
             },
         };
-        self.st.pal = Palette::new(dark, accent, smooth_compose::glass::tint(cfg.look.tint, cfg.look.glass == Glass::Liquid));
+        let strength = smooth_compose::glass::tint(cfg.look.tint, cfg.look.glass == Glass::Liquid);
+        self.st.pal = cfg.look.sparkle_look(strength, self.motion.reduced).and_then(|s| s.palette(explicit_accent, strength)).unwrap_or_else(|| {
+            let accent = explicit_accent.unwrap_or(self.st.accent);
+            Palette::new(dark, accent, strength)
+        });
     }
     /// Without transparency in Windows there is nothing to blur.
     fn solid(&self) -> bool {

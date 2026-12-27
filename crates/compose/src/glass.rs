@@ -4,8 +4,10 @@
 //! compositor, and everything else is an expression of them, so no part can lag behind another.
 use crate::effect::Effect;
 use crate::gfx::Gfx;
+use crate::sparkle::SparkleSurface;
 use smooth_motion::{Animated, Spring};
 use smooth_shapes::color::{rgb, Color, Palette};
+use smooth_shapes::sparkle::SparkleLook;
 use smooth_shapes::{rect, Rect};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -49,6 +51,8 @@ pub struct GlassStyle {
     scale: f32,
     /// The colour of the capsule, if it is not black.
     tone: Option<Color>,
+    /// Active Sparkle visual engine (gradients, animations, topographic contours, cursor reaction).
+    pub sparkle: Option<SparkleLook>,
 }
 
 /// How much of the chosen tint is left: liquid glass is clearer.
@@ -62,6 +66,14 @@ pub const BENDS: [(f32, f32); 4] = [(0.0, 20.0), (2.5, 12.0), (5.0, 6.0), (8.0, 
 pub fn liquid_rim(dark: bool) -> [(f32, Color); 5] {
     let k = if dark { 1.0 } else { 1.15 };
     [(0.0, 0.78), (0.26, 0.20), (0.5, 0.10), (0.76, 0.20), (1.0, 0.52)].map(|(at, a)| (at, Color::WHITE.alpha(a * k)))
+}
+/// Liquid rim tuned to a palette: tinted softly when a Sparkle theme is active.
+pub fn liquid_rim_for(p: &Palette) -> [(f32, Color); 5] {
+    if p.capsule.is_none() {
+        return liquid_rim(p.dark);
+    }
+    let tint = Color::WHITE.mix(p.rim.alpha(1.0), 0.55);
+    [(0.0, 0.84), (0.26, 0.28), (0.5, 0.14), (0.76, 0.28), (1.0, 0.62)].map(|(at, a)| (at, tint.alpha(a)))
 }
 /// The glow inside the rim that makes the glass look thick: from top to bottom.
 pub const DEPTH: [f32; 3] = [0.17, 0.02, 0.09];
@@ -80,7 +92,7 @@ impl GlassStyle {
         let nine = gfx.compositor.CreateNineGridBrush()?;
         nine.SetInsets(inset)?;
         nine.SetSource(layer.brush())?;
-        Ok(GlassStyle { backdrop, shadow: Some(nine), shadow_reach: reach, liquid: false, scale, tone: None })
+        Ok(GlassStyle { backdrop, shadow: Some(nine), shadow_reach: reach, liquid: false, scale, tone: None, sparkle: None })
     }
     pub fn toned(self, tone: Option<Color>) -> Self {
         Self { tone, ..self }
@@ -88,10 +100,21 @@ impl GlassStyle {
     pub fn liquid(self, liquid: bool) -> Self {
         Self { liquid, ..self }
     }
+    pub fn sparkle(self, sparkle: Option<SparkleLook>) -> Self {
+        Self { sparkle, ..self }
+    }
     /// Nine-grid corners are fixed. They cannot follow a capsule whose
     /// radius changes every frame, and darken the backdrop through clear bars.
     pub fn bar(&self, capsule: bool) -> Self {
-        Self { backdrop: if capsule { Backdrop::Island } else { self.backdrop.clone() }, shadow: None, shadow_reach: 0.0, liquid: self.liquid && !capsule, scale: self.scale, tone: None }
+        Self {
+            backdrop: if capsule { Backdrop::Island } else { self.backdrop.clone() },
+            shadow: None,
+            shadow_reach: 0.0,
+            liquid: self.liquid && !capsule,
+            scale: self.scale,
+            tone: None,
+            sparkle: self.sparkle.clone(),
+        }
     }
 }
 
@@ -102,12 +125,20 @@ pub fn bar_colors(p: &Palette, capsule: bool, tone: Option<Color>) -> ([Color; 3
         return ([t.mix(Color::WHITE, 0.035), t, t.mix(Color::BLACK, 0.12)], [Color::WHITE.alpha(0.24), Color::WHITE.alpha(0.16), Color::WHITE.alpha(0.13)]);
     }
     if capsule {
+        if let Some(cap) = p.capsule {
+            let rim = p.rim.alpha(1.0).mix(Color::WHITE, 0.35);
+            return ([cap.mix(Color::WHITE, 0.045), cap, cap.mix(Color::BLACK, 0.25)], [rim.alpha(0.32), rim.alpha(0.22), rim.alpha(0.16)]);
+        }
         // Pure black like the real one. The hairline only sets it off from dark windows.
         return ([rgb(0x000000); 3], [Color::WHITE.alpha(0.17), Color::WHITE.alpha(0.15), Color::WHITE.alpha(0.13)]);
     }
     let (top, bottom) = p.tint;
     let shine = if p.dark { 0.075 } else { 0.32 };
     let top = top.mix(Color::WHITE, shine).alpha(top.a);
+    if p.capsule.is_some() {
+        let rim = p.rim.alpha(1.0).mix(Color::WHITE, 0.35);
+        return ([top, p.tint.0, bottom], [rim.alpha(0.45), p.rim.alpha(p.rim.a * 0.72), p.rim.alpha(p.rim.a * 0.45)]);
+    }
     let rim = if p.dark { 0.24 } else { 0.82 };
     ([top, p.tint.0, bottom], [Color::WHITE.alpha(rim), p.rim.alpha(p.rim.a * 0.58), p.rim.alpha(p.rim.a * 0.35)])
 }
@@ -139,6 +170,16 @@ pub struct Shape {
     pub radius: f32,
 }
 
+#[derive(Clone)]
+struct SparkleCfg {
+    look: SparkleLook,
+    capsule: bool,
+    tone: Option<Color>,
+    scale: f32,
+    liquid: bool,
+    bar: bool,
+}
+
 pub struct Glass {
     gfx: Rc<Gfx>,
     pub root: ContainerVisual,
@@ -164,6 +205,10 @@ pub struct Glass {
     lens: RefCell<Vec<Visual>>,
     /// What the capsule looked like last, to fade from there.
     capsule: Cell<Option<([Color; 3], Option<Color>)>>,
+    /// Active Sparkle renderer (lazily allocated only when Sparkle is enabled).
+    sparkle: RefCell<Option<SparkleSurface>>,
+    sparkle_cfg: RefCell<Option<SparkleCfg>>,
+    sparkle_paused: Cell<bool>,
 }
 
 const NAMES: [&HSTRING; 5] = [h!("px"), h!("py"), h!("w"), h!("h"), h!("r")];
@@ -245,6 +290,9 @@ impl Glass {
             frost: RefCell::new(None),
             lens: RefCell::new(vec![]),
             capsule: Cell::new(None),
+            sparkle: RefCell::new(None),
+            sparkle_cfg: RefCell::new(None),
+            sparkle_paused: Cell::new(false),
         })
     }
 
@@ -324,23 +372,38 @@ impl Glass {
             if s.shadow.is_none() { bar_colors(p, capsule, s.tone) } else { ([p.tint.0, p.tint.0.mix(p.tint.1, 0.5), p.tint.1], [p.rim, p.rim.alpha(p.rim.a * 0.65), p.rim.alpha(p.rim.a * 0.3)]) };
         let fill = gradient(colors, if s.shadow.is_none() { 0.36 } else { 0.5 })?;
         let was = self.capsule.replace(capsule.then_some((colors, s.tone)));
-        if let Some((from, _)) = was.filter(|w| capsule && w.0 != colors) {
-            for ((stop, from), to) in fill.ColorStops()?.into_iter().zip(from).zip(colors) {
-                let a = c.CreateColorKeyFrameAnimation()?;
-                a.InsertKeyFrame(0.0, ui_color(from))?;
-                a.InsertKeyFrame(1.0, ui_color(to))?;
-                a.SetDuration(span(Duration::from_millis(320)))?;
-                stop.StartAnimation(h!("Color"), &a)?;
+        if let Some(sp) = s.sparkle.clone().filter(SparkleLook::active) {
+            let mut slot = self.sparkle.borrow_mut();
+            if slot.is_none() {
+                *slot = Some(SparkleSurface::new(&self.gfx)?);
             }
+            let surf = slot.as_mut().unwrap();
+            surf.mark_dirty();
+            self.tint.SetBrush(surf.layer.brush())?;
+            let logical = self.logical_size(s.scale);
+            let _ = surf.step(&sp, capsule, s.tone, logical, s.scale, Instant::now(), true);
+            *self.sparkle_cfg.borrow_mut() = Some(SparkleCfg { look: sp, capsule, tone: s.tone, scale: s.scale, liquid: s.liquid, bar: s.shadow.is_none() });
+        } else {
+            *self.sparkle.borrow_mut() = None;
+            *self.sparkle_cfg.borrow_mut() = None;
+            if let Some((from, _)) = was.filter(|w| capsule && w.0 != colors) {
+                for ((stop, from), to) in fill.ColorStops()?.into_iter().zip(from).zip(colors) {
+                    let a = c.CreateColorKeyFrameAnimation()?;
+                    a.InsertKeyFrame(0.0, ui_color(from))?;
+                    a.InsertKeyFrame(1.0, ui_color(to))?;
+                    a.SetDuration(span(Duration::from_millis(320)))?;
+                    stop.StartAnimation(h!("Color"), &a)?;
+                }
+            }
+            self.tint.SetBrush(&fill)?;
         }
-        self.tint.SetBrush(&fill)?;
         let rim_shape = self.rim.Shapes()?.GetAt(0)?.cast::<CompositionSpriteShape>()?;
         rim_shape.SetStrokeThickness(1.0)?;
         if s.liquid {
             let b = c.CreateLinearGradientBrush()?;
             b.SetStartPoint(Vector2 { X: 0.0, Y: 0.0 })?;
             b.SetEndPoint(Vector2 { X: 1.0, Y: 1.0 })?;
-            for (at, col) in liquid_rim(p.dark) {
+            for (at, col) in liquid_rim_for(p) {
                 b.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(at, ui_color(col))?)?;
             }
             rim_shape.SetStrokeBrush(&b)?;
@@ -469,7 +532,30 @@ impl Glass {
             }
             drive(&self.gfx.compositor, &self.props, NAMES[i], a, target[i], spring, now)?;
         }
+        drop(vals);
+        if let (Some(surf), Some(cfg)) = (self.sparkle.borrow_mut().as_mut(), self.sparkle_cfg.borrow().as_ref()) {
+            let logical = (s.rect.w / cfg.scale.max(0.5), s.rect.h / cfg.scale.max(0.5));
+            let _ = surf.step(&cfg.look, cfg.capsule, cfg.tone, logical, cfg.scale, now, false);
+        }
         Ok(())
+    }
+    fn logical_size(&self, scale: f32) -> (f32, f32) {
+        let r = self.target().rect;
+        let k = scale.max(0.5);
+        (r.w / k, r.h / k)
+    }
+    pub fn sparkle_pointer(&self, local: Option<(f32, f32)>) {
+        if let Some(surf) = self.sparkle.borrow_mut().as_mut() {
+            surf.pointer(local);
+        }
+    }
+    pub fn sparkle_click(&self, local: (f32, f32), now: Instant) {
+        if let Some(surf) = self.sparkle.borrow_mut().as_mut() {
+            surf.click(local, now);
+        }
+    }
+    pub fn set_sparkle_paused(&self, paused: bool) {
+        self.sparkle_paused.set(paused);
     }
     /// Where it is on screen right now.
     pub fn shape(&self, now: Instant) -> Shape {
@@ -580,12 +666,62 @@ impl Glass {
     pub fn leaving(&self) -> bool {
         self.fade_until.get().is_some()
     }
-    /// Finish a `pop_out`. Returns when to call again.
+    /// Finish a `pop_out` and advance Sparkle animations if active. Returns when to call again.
     pub fn tick(&self, now: Instant) -> Result<Option<Instant>> {
-        match self.fade_until.get() {
-            Some(t) if now >= t => self.hide().map(|_| None),
-            other => Ok(other),
+        let fade_next = match self.fade_until.get() {
+            Some(t) if now >= t => {
+                self.hide()?;
+                None
+            }
+            other => other,
+        };
+        let sparkle_next = if (self.visible() || self.leaving()) && !self.sparkle_paused.get() {
+            let cfg = self.sparkle_cfg.borrow();
+            let mut slot = self.sparkle.borrow_mut();
+            if let (Some(surf), Some(cfg)) = (slot.as_mut(), cfg.as_ref()) {
+                let logical = self.logical_size(cfg.scale);
+                let (next, cycle, painted) = surf.step(&cfg.look, cfg.capsule, cfg.tone, logical, cfg.scale, now, false)?;
+                if painted && cfg.look.animating_fade() {
+                    let line = if cycle.holding { cycle.from.tokens().line } else { cycle.from.tokens().line.mix(cycle.to.tokens().line, cycle.u) };
+                    let _ = self.update_sparkle_rim(line, cfg.liquid, cfg.bar, cfg.capsule);
+                }
+                next
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        Ok(fade_next.into_iter().chain(sparkle_next).min())
+    }
+    fn update_sparkle_rim(&self, line: Color, liquid: bool, bar: bool, capsule: bool) -> Result<()> {
+        let c = &self.gfx.compositor;
+        let rim_shape = self.rim.Shapes()?.GetAt(0)?.cast::<CompositionSpriteShape>()?;
+        let b = c.CreateLinearGradientBrush()?;
+        let stops = b.ColorStops()?;
+        if liquid {
+            b.SetStartPoint(Vector2 { X: 0.0, Y: 0.0 })?;
+            b.SetEndPoint(Vector2 { X: 1.0, Y: 1.0 })?;
+            let tint = Color::WHITE.mix(line, 0.55);
+            for (at, a) in [(0.0, 0.84), (0.26, 0.28), (0.5, 0.14), (0.76, 0.28), (1.0, 0.62)] {
+                stops.Append(&c.CreateColorGradientStopWithOffsetAndColor(at, ui_color(tint.alpha(a)))?)?;
+            }
+        } else {
+            b.SetStartPoint(Vector2 { X: 0.0, Y: 0.0 })?;
+            b.SetEndPoint(Vector2 { X: 0.0, Y: 1.0 })?;
+            let hi = line.mix(Color::WHITE, 0.35);
+            let cols = if capsule {
+                [hi.alpha(0.32), hi.alpha(0.22), hi.alpha(0.16)]
+            } else if bar {
+                [hi.alpha(0.45), line.alpha(0.30), line.alpha(0.19)]
+            } else {
+                [line.alpha(0.42), line.alpha(0.27), line.alpha(0.13)]
+            };
+            for (at, col) in [0.0, 0.5, 1.0].into_iter().zip(cols) {
+                stops.Append(&c.CreateColorGradientStopWithOffsetAndColor(at, ui_color(col))?)?;
+            }
         }
+        rim_shape.SetStrokeBrush(&b)
     }
 }
 
@@ -723,7 +859,7 @@ mod tests {
     fn bars_keep_the_user_tint_and_capsules_stay_opaque() {
         for dark in [true, false] {
             let p = Palette::new(dark, rgb(0x6366f1), 0.62);
-            let panel = GlassStyle { backdrop: Backdrop::Live, shadow: None, shadow_reach: 34.0, liquid: true, scale: 1.0, tone: None };
+            let panel = GlassStyle { backdrop: Backdrop::Live, shadow: None, shadow_reach: 34.0, liquid: true, scale: 1.0, tone: None, sparkle: None };
             for capsule in [true, false] {
                 let bar = panel.bar(capsule);
                 assert!(bar.shadow.is_none());
@@ -739,6 +875,12 @@ mod tests {
                 }
             }
         }
+        let sp = Palette::sparkle(rgb(0x092870), rgb(0x040d2b), rgb(0x061945), rgb(0xdcecff), rgb(0x508eff), rgb(0x80baff), 0.34);
+        let (cap_tint, cap_rim) = bar_colors(&sp, true, None);
+        assert!(cap_tint.iter().all(|c| c.a == 1.0 && c.contrast(Color::WHITE) > 10.0));
+        assert!(cap_rim[0].a > cap_rim[1].a && cap_rim[1].a > cap_rim[2].a);
+        let rim = liquid_rim_for(&sp);
+        assert!(rim[0].1.b > rim[0].1.r, "lapis liquid rim keeps a cool tint");
     }
 
     /// The real compositor checks every formula, and nothing is shown for it.
@@ -765,5 +907,42 @@ mod tests {
             assert_eq!(glass.tone(), Some(rgb(0x202024)));
         }
         glass.move_to(Shape { rect: rect(10.0, 10.0, 300.0, 48.0), radius: 24.0 }, Some(Spring::new(20.0, 0.8)))
+    }
+
+    #[test]
+    fn the_compositor_takes_sparkle_glass() -> Result<()> {
+        use smooth_shapes::sparkle::{SparkleColor, SparkleLook};
+        use windows::Win32::System::WinRT::*;
+        let _queue = unsafe {
+            let _ = RoInitialize(RO_INIT_SINGLETHREADED);
+            CreateDispatcherQueueController(DispatcherQueueOptions { dwSize: size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_STA })?
+        };
+        let gfx = Gfx::new()?;
+        let look = SparkleLook {
+            colors: vec![SparkleColor::Lapis, SparkleColor::Amethyst, SparkleColor::Scarlet],
+            fade: true,
+            animate_fade: true,
+            directional: true,
+            direction: 90,
+            duration: 2.0,
+            contours: true,
+            animate_lines: true,
+            cursor_react: true,
+            tint_alpha: 0.62,
+        };
+        let p = look.palette(None, 0.62).expect("sparkle palette");
+        let glass = Glass::new(&gfx, (1920.0, 1080.0))?;
+        let style = GlassStyle::new(&gfx, Backdrop::Solid, 1.0, 1.0)?.liquid(true).sparkle(Some(look));
+        glass.style(&style, &p)?;
+        glass.show()?;
+        glass.move_to(Shape { rect: rect(20.0, 20.0, 420.0, 260.0), radius: 18.0 }, None)?;
+        glass.sparkle_pointer(Some((180.0, 110.0)));
+        glass.sparkle_click((180.0, 110.0), Instant::now());
+        let next = glass.tick(Instant::now())?;
+        assert!(next.is_some(), "animated sparkle glass schedules a wakeup");
+        // Switching back to plain glass disposes the SparkleSurface cleanly.
+        glass.style(&style.sparkle(None), &p)?;
+        assert!(glass.sparkle.borrow().is_none());
+        Ok(())
     }
 }

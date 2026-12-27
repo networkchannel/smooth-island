@@ -54,6 +54,95 @@ choice!(
     Glass { Live, Liquid, Wallpaper, Solid }
 );
 choice!(Theme { Dark, Light, Auto });
+choice!(SparkleTheme { None, Obsidian, Lapis, Amethyst, Scarlet });
+
+impl SparkleTheme {
+    pub const PRESETS: &'static [SparkleTheme] = &[SparkleTheme::Obsidian, SparkleTheme::Lapis, SparkleTheme::Amethyst, SparkleTheme::Scarlet];
+
+    pub fn to_color(self) -> Option<crate::sparkle::SparkleColor> {
+        use crate::sparkle::SparkleColor;
+        match self {
+            SparkleTheme::None => None,
+            SparkleTheme::Obsidian => Some(SparkleColor::Obsidian),
+            SparkleTheme::Lapis => Some(SparkleColor::Lapis),
+            SparkleTheme::Amethyst => Some(SparkleColor::Amethyst),
+            SparkleTheme::Scarlet => Some(SparkleColor::Scarlet),
+        }
+    }
+
+    pub fn from_color(c: crate::sparkle::SparkleColor) -> Self {
+        use crate::sparkle::SparkleColor;
+        match c {
+            SparkleColor::Obsidian => SparkleTheme::Obsidian,
+            SparkleColor::Lapis => SparkleTheme::Lapis,
+            SparkleColor::Amethyst => SparkleTheme::Amethyst,
+            SparkleColor::Scarlet => SparkleTheme::Scarlet,
+        }
+    }
+
+    fn tokens(self) -> Option<crate::sparkle::SparkleTokens> {
+        self.to_color().map(|c| c.tokens())
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "none" | "off" | "" => Some(SparkleTheme::None),
+            "obsidian" => Some(SparkleTheme::Obsidian),
+            "lapis" | "lapis-lazuli" => Some(SparkleTheme::Lapis),
+            "amethyst" => Some(SparkleTheme::Amethyst),
+            "scarlet" => Some(SparkleTheme::Scarlet),
+            _ => None,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            SparkleTheme::None => "Off",
+            SparkleTheme::Obsidian => "Obsidian",
+            SparkleTheme::Lapis => "Lapis",
+            SparkleTheme::Amethyst => "Amethyst",
+            SparkleTheme::Scarlet => "Scarlet",
+        }
+    }
+
+    pub fn swatch(self) -> Option<Color> {
+        self.tokens().map(|t| t.swatch)
+    }
+
+    pub fn default_accent(self, mix: SparkleTheme) -> Option<Color> {
+        let a = self.tokens()?;
+        match mix.tokens().filter(|_| mix != self) {
+            Some(b) => Some(a.accent.mix(b.accent, 0.5)),
+            None => Some(a.accent),
+        }
+    }
+
+    pub fn palette(self, accent_override: Option<Color>, strength: f32) -> Option<crate::color::Palette> {
+        self.palette_with(SparkleTheme::None, accent_override, strength)
+    }
+
+    /// Build a single Sparkle palette or blend two Sparkle themes into a dual-tone gradient.
+    pub fn palette_with(self, mix: SparkleTheme, accent_override: Option<Color>, strength: f32) -> Option<crate::color::Palette> {
+        let first = self.to_color()?;
+        let mut colors = vec![first];
+        if let Some(second) = mix.to_color().filter(|&b| b != first) {
+            colors.push(second);
+        }
+        let look = crate::sparkle::SparkleLook {
+            colors,
+            fade: true,
+            animate_fade: false,
+            directional: true,
+            direction: 90,
+            duration: 2.0,
+            contours: true,
+            animate_lines: true,
+            cursor_react: true,
+            tint_alpha: strength,
+        };
+        look.palette(accent_override, strength)
+    }
+}
 choice!(MotionStyle { Springy, Calm });
 choice!(MotionSpeed { Normal, Relaxed, Snappy });
 choice!(Animations { On, Auto, Off });
@@ -186,6 +275,27 @@ pub struct General {
 #[serde(default)]
 pub struct Look {
     pub theme: Theme,
+    pub sparkle: SparkleTheme,
+    /// Optional second Sparkle theme (kept in sync with `sparkle_colors` for compatibility).
+    pub sparkle_mix: SparkleTheme,
+    /// Selected Sparkle themes (0 = off, 1..=4 = active Sparkle palettes).
+    pub sparkle_colors: Vec<SparkleTheme>,
+    /// Enable multi-colour fade/gradient when 2+ Sparkle themes are selected.
+    pub sparkle_fade: bool,
+    /// Animate the multi-colour fade (`true`) or keep a fixed directional gradient (`false`).
+    pub sparkle_animate_fade: bool,
+    /// Directional wipe (`true`) or uniform crossfade (`false`) while animating the fade.
+    pub sparkle_directional: bool,
+    /// Fade/gradient angle in degrees (`0..=315` in `45°` steps).
+    pub sparkle_direction: u16,
+    /// Fade transition duration in seconds (`0.5..=6.0` in `0.5` steps).
+    pub sparkle_duration: f32,
+    /// Draw Sparkle's topographic contour lines on surfaces.
+    pub sparkle_lines: bool,
+    /// Continuously animate Sparkle's contour lines.
+    pub sparkle_animate_lines: bool,
+    /// Deform Sparkle's contour lines near the pointer and ripple on click.
+    pub sparkle_cursor: bool,
     pub glass: Glass,
     /// 0.3 (clear) – 0.95 (nearly solid).
     pub tint: f32,
@@ -200,6 +310,98 @@ pub struct Look {
     pub animated_wallpaper: bool,
     /// The time and the day on the animated wallpaper.
     pub desktop_clock: bool,
+}
+
+impl Look {
+    /// Active ordered list of unique Sparkle themes (empty when Sparkle is off).
+    pub fn effective_sparkle_colors(&self) -> Vec<SparkleTheme> {
+        let mut out = Vec::with_capacity(4);
+        let src: &[SparkleTheme] = if !self.sparkle_colors.is_empty() {
+            &self.sparkle_colors
+        } else if self.sparkle != SparkleTheme::None {
+            &[self.sparkle, self.sparkle_mix]
+        } else {
+            &[]
+        };
+        for &c in src {
+            if c != SparkleTheme::None && !out.contains(&c) && out.len() < 4 {
+                out.push(c);
+            }
+        }
+        out
+    }
+
+    pub fn sparkle_active(&self) -> bool {
+        !self.effective_sparkle_colors().is_empty()
+    }
+
+    pub fn set_sparkle_colors(&mut self, colors: Vec<SparkleTheme>) {
+        let mut clean = Vec::with_capacity(4);
+        for c in colors {
+            if c != SparkleTheme::None && !clean.contains(&c) && clean.len() < 4 {
+                clean.push(c);
+            }
+        }
+        self.sparkle = clean.first().copied().unwrap_or(SparkleTheme::None);
+        self.sparkle_mix = clean.get(1).copied().unwrap_or(SparkleTheme::None);
+        self.sparkle_colors = clean;
+    }
+
+    /// Toggle a Sparkle colour on/off (matches SparkleClient's 1..=4 multi-select picker).
+    pub fn toggle_sparkle_color(&mut self, color: SparkleTheme) {
+        if color == SparkleTheme::None {
+            self.clear_sparkle();
+            return;
+        }
+        let mut list = self.effective_sparkle_colors();
+        if let Some(pos) = list.iter().position(|&c| c == color) {
+            list.remove(pos);
+        } else if list.len() < 4 {
+            list.push(color);
+        }
+        self.set_sparkle_colors(list);
+    }
+
+    pub fn clear_sparkle(&mut self) {
+        self.sparkle = SparkleTheme::None;
+        self.sparkle_mix = SparkleTheme::None;
+        self.sparkle_colors.clear();
+    }
+
+    /// Toggle Sparkle fade; enabling with only one colour adds a second colour just like SparkleClient.
+    pub fn set_sparkle_fade(&mut self, enabled: bool) {
+        let mut list = self.effective_sparkle_colors();
+        if enabled && list.len() == 1 {
+            let second = if list[0] == SparkleTheme::Amethyst { SparkleTheme::Lapis } else { SparkleTheme::Amethyst };
+            list.push(second);
+            self.set_sparkle_colors(list);
+        }
+        self.sparkle_fade = enabled;
+    }
+
+    /// Build the runtime `SparkleLook` used by `Glass`, `App`, and `--render`.
+    pub fn sparkle_look(&self, tint_alpha: f32, reduced_motion: bool) -> Option<crate::sparkle::SparkleLook> {
+        let colors: Vec<_> = self.effective_sparkle_colors().into_iter().filter_map(SparkleTheme::to_color).collect();
+        if colors.is_empty() {
+            return None;
+        }
+        Some(crate::sparkle::SparkleLook {
+            colors,
+            fade: self.sparkle_fade,
+            animate_fade: self.sparkle_animate_fade && !reduced_motion,
+            directional: self.sparkle_directional,
+            direction: ((self.sparkle_direction + 22) / 45 * 45) % 360,
+            duration: ((self.sparkle_duration.clamp(0.5, 6.0) * 2.0).round() * 0.5).clamp(0.5, 6.0),
+            contours: self.sparkle_lines,
+            animate_lines: self.sparkle_animate_lines && !reduced_motion,
+            cursor_react: self.sparkle_cursor && !reduced_motion,
+            tint_alpha: tint_alpha.clamp(0.3, 0.95),
+        })
+    }
+
+    pub fn sparkle_default_accent(&self) -> Option<Color> {
+        self.sparkle_look(0.62, false)?.palette(None, 0.62).map(|p| p.accent)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -378,6 +580,17 @@ impl Default for Look {
     fn default() -> Self {
         Self {
             theme: Theme::Auto,
+            sparkle: SparkleTheme::None,
+            sparkle_mix: SparkleTheme::None,
+            sparkle_colors: vec![],
+            sparkle_fade: true,
+            sparkle_animate_fade: true,
+            sparkle_directional: true,
+            sparkle_direction: 90,
+            sparkle_duration: 2.0,
+            sparkle_lines: true,
+            sparkle_animate_lines: true,
+            sparkle_cursor: true,
             glass: Glass::Liquid,
             tint: 0.62,
             accent: String::new(),
@@ -535,6 +748,10 @@ impl Config {
             }
         }
         self.look.tint = if self.look.tint.is_finite() { self.look.tint.clamp(0.3, 0.95) } else { 0.62 };
+        let colors = self.look.effective_sparkle_colors();
+        self.look.set_sparkle_colors(colors);
+        self.look.sparkle_direction = ((self.look.sparkle_direction + 22) / 45 * 45) % 360;
+        self.look.sparkle_duration = if self.look.sparkle_duration.is_finite() { ((self.look.sparkle_duration.clamp(0.5, 6.0) * 2.0).round() * 0.5).clamp(0.5, 6.0) } else { 2.0 };
         self.bar.icon_size = if self.bar.icon_size.is_finite() { self.bar.icon_size.clamp(Bar::ICON_SIZE_MIN, Bar::ICON_SIZE_MAX).round() } else { 26.0 };
         if !matches!(self.look.accent.as_str(), "" | "windows") && Color::parse(&self.look.accent).is_none() {
             self.look.accent.clear();
@@ -680,5 +897,57 @@ mod tests {
         assert!(Config::default().general.persistence);
         assert!(Config::parse("").general.persistence);
         assert!(!Config::parse("[general]\npersistence = false\n").general.persistence);
+    }
+    #[test]
+    fn sparkle_themes_and_blends_round_trip_and_stay_readable() {
+        // Legacy sparkle + sparkle_mix migrates cleanly into sparkle_colors.
+        let c = Config::parse("[look]\nsparkle = \"lapis\"\nsparkle_mix = \"amethyst\"\n");
+        assert_eq!(c.look.effective_sparkle_colors(), vec![SparkleTheme::Lapis, SparkleTheme::Amethyst]);
+        assert_eq!((c.look.sparkle, c.look.sparkle_mix), (SparkleTheme::Lapis, SparkleTheme::Amethyst));
+        assert_eq!(Config::parse(&toml::to_string_pretty(&c).unwrap()), c);
+
+        // Multi-select up to 4 colours, fade auto-adds a 2nd colour, direction/duration clamp properly.
+        let mut multi = Config::default();
+        multi.look.toggle_sparkle_color(SparkleTheme::Obsidian);
+        assert_eq!(multi.look.effective_sparkle_colors(), vec![SparkleTheme::Obsidian]);
+        multi.look.set_sparkle_fade(true);
+        assert_eq!(multi.look.effective_sparkle_colors(), vec![SparkleTheme::Obsidian, SparkleTheme::Amethyst]);
+        multi.look.toggle_sparkle_color(SparkleTheme::Lapis);
+        multi.look.toggle_sparkle_color(SparkleTheme::Scarlet);
+        assert_eq!(multi.look.effective_sparkle_colors().len(), 4);
+        multi.look.sparkle_direction = 135;
+        multi.look.sparkle_duration = 3.5;
+        multi.look.sparkle_animate_fade = true;
+        multi.look.sparkle_directional = true;
+        multi.look.sparkle_lines = true;
+        multi.look.sparkle_animate_lines = true;
+        multi.look.sparkle_cursor = true;
+        let round = Config::parse(&toml::to_string_pretty(&multi).unwrap());
+        assert_eq!(round, multi);
+
+        // Amethyst + enable fade picks Lapis as 2nd colour (matching SparkleClient).
+        let mut am = Config::default();
+        am.look.toggle_sparkle_color(SparkleTheme::Amethyst);
+        am.look.set_sparkle_fade(true);
+        assert_eq!(am.look.effective_sparkle_colors(), vec![SparkleTheme::Amethyst, SparkleTheme::Lapis]);
+
+        // Clamping bad direction / duration values.
+        let clamped = Config::parse("[look]\nsparkle_colors = [\"lapis\", \"lapis\", \"none\"]\nsparkle_direction = 400\nsparkle_duration = 12.0\n");
+        assert_eq!(clamped.look.effective_sparkle_colors(), vec![SparkleTheme::Lapis]);
+        assert_eq!(clamped.look.sparkle_direction, 45);
+        assert_eq!(clamped.look.sparkle_duration, 6.0);
+
+        assert!(SparkleTheme::None.palette_with(SparkleTheme::Lapis, None, 0.62).is_none());
+        for &a in SparkleTheme::PRESETS {
+            assert!(a.swatch().is_some());
+            assert_eq!(SparkleTheme::parse(a.label()), Some(a));
+            for &b in &[SparkleTheme::None, SparkleTheme::Obsidian, SparkleTheme::Lapis, SparkleTheme::Amethyst, SparkleTheme::Scarlet] {
+                let p = a.palette_with(b, None, 0.34).expect("sparkle palette");
+                assert!(p.capsule.is_some());
+                assert!(p.text.contrast(p.solid) > 7.0, "{a:?}+{b:?}");
+                assert!(p.on_accent.contrast(p.accent) > 3.0, "{a:?}+{b:?}");
+                assert!(p.capsule.unwrap().contrast(Color::WHITE) > 12.0, "{a:?}+{b:?}");
+            }
+        }
     }
 }

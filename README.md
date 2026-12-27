@@ -1,7 +1,7 @@
 <p align="center"><img src="docs/images/island-bar.png" width="100%" alt="The island with a song at the top of the screen, and the bar with processor, graphics card, memory, apps and status below"></p>
 <h1 align="center">smooth-island</h1>
 <p align="center">An alternative version of <a href="https://github.com/fursonek/smooth">Smooth</a>, the shell for Windows 11, with a Dynamic Island at the top of the screen.</p>
-<p align="center"><a href="https://github.com/networkchannel/smooth-island/releases/latest">Download</a> · <a href="CHANGELOG.md">What is new</a> · <a href="#let-an-ai-install-it">Let an AI install it</a> · <a href="#en-français">En français</a> · <a href="https://github.com/fursonek/smooth">The original</a></p>
+<p align="center"><a href="https://github.com/networkchannel/smooth-island/releases/latest">Download</a> · <a href="#sparkle-themes">Sparkle themes</a> · <a href="CHANGELOG.md">What is new</a> · <a href="#let-an-ai-install-it">Let an AI install it</a> · <a href="#en-français">En français</a> · <a href="https://github.com/fursonek/smooth">The original</a></p>
 
 > **Entirely based on [fursonek/smooth](https://github.com/fursonek/smooth).** The shell, its glass, its springs and its care for your
 > taskbar are the work of fursonek and the contributors of Smooth. This is a modified version of Smooth 0.6.0, not made or supported by them,
@@ -21,6 +21,7 @@
 - **Notifications of your phone** arrive through Phone Link.
 - **The desktop** can have an animated wallpaper that rests while windows cover it.
 - **Apps** in Start are sorted into apps, games, tools and others.
+- **Sparkle themes**, ported natively from the [Sparkle](https://github.com/lowserzeditexe-lab/Sparkle) project: pick 1 to 4 palettes (*Obsidian*, *Lapis*, *Amethyst*, *Scarlet*) with static or animated fades (uniform or 8-direction wipe), organic topographic contour lines, continuous motion, cursor distortion and click ripples across every panel, bar island and the Dynamic Island.
 - **Persistence mode** keeps Smooth running, and above the taskbar of Windows.
 
 Nearly all of it can be changed or switched off in the settings. The texts that only exist here are in English, French and Polish.
@@ -29,11 +30,42 @@ Nearly all of it can be changed or switched off in the settings. The texts that 
 |---|---|---|
 | ![A song in the island](docs/images/island-music.png) | ![The date, the time and the limits of Claude and Codex](docs/images/island-limits.png) | ![A focus timer in the island](docs/images/island-timer.png) |
 
+## Sparkle themes
+
+Ported natively in Rust / Direct2D / DirectComposition from the **[Sparkle](https://github.com/lowserzeditexe-lab/Sparkle)** project, Sparkle themes bring its signature palettes, layered radial glows, directional fades, and interactive topographic contour lines directly onto Smooth Island's glass surfaces.
+
+<p align="center"><img src="docs/images/sparkle-bar.png" width="100%" alt="Dynamic Island and bar styled with a Sparkle Lapis to Amethyst directional fade and topographic contour lines"></p>
+
+### Options in *Settings → Appearance*
+
+- **Sparkle themes (`1–4 / 4`)** — Multi-select between **Obsidian**, **Lapis**, **Amethyst**, and **Scarlet** (or **Off** to return to Dark / Light / Like Windows). A direct **[Sparkle project](https://github.com/lowserzeditexe-lab/Sparkle) ↗** shortcut sits right beside the title.
+- **Fade** — Blend 2 to 4 selected Sparkle colours together. Switching it on with a single colour automatically adds a second palette, just like Sparkle.
+- **Animate fade** — Switch between a static multi-stop directional gradient and a smooth cosine-eased cycle across the selected palettes.
+- **Fade mode** — Choose **Uniform** crossfade or **Directional** wipe.
+- **Direction** — Pick any of 8 directions (`0°`–`315°` in `45°` steps: up, up-right, right, down-right, down, down-left, left, up-left) for both static gradients and directional wipes.
+- **Duration** — Set the transition duration from `0.5 s` to `6.0 s` (`0.5 s` steps).
+- **Contour lines** — Render Sparkle's organic topographic curves across panels, bar islands, and the Dynamic Island.
+- **Animate background** — Keep the contour waves flowing continuously in phase across every surface (paused automatically when hidden or when Windows animations are off).
+- **React to cursor** — Smoothly distort contour lines near the pointer with a radial halo glow, highlight nearby strokes, and trigger expanding ripples on click.
+
+### Showcase
+
+| Settings — Multi-colour fade, mode, 8-way direction & duration | Settings — Obsidian, contour lines, background motion & cursor reaction |
+|---|---|
+| ![Sparkle settings with 3 selected colours, directional fade, direction picker and Sparkle project link](docs/images/sparkle-settings.png) | ![Sparkle settings in Obsidian showing contour lines, animate background and react to cursor options](docs/images/sparkle-obsidian.png) |
+
+| Quick Settings — Amethyst | Home Panel — Lapis × Scarlet (static `135°` gradient) |
+|---|---|
+| ![Quick Settings styled with Sparkle Amethyst palette and contour lines](docs/images/sparkle-quick.png) | ![Home panel styled with a static 135 degree Lapis to Scarlet Sparkle gradient and contour lines](docs/images/sparkle-home.png) |
+
 ### En français
 
 **smooth-island** est une version alternative de [Smooth](https://github.com/fursonek/smooth), entièrement basée sur ce projet de fursonek et de
 ses contributeurs. Elle ajoute une Dynamic Island en haut de l'écran, les limites de Claude Code et de Codex, une barre en verre liquide, la
-carte graphique à côté du processeur et de la mémoire, et la copie des codes reçus par mail. Tout se règle dans les paramètres. Téléchargez `smooth.exe`
+carte graphique à côté du processeur et de la mémoire, la copie des codes reçus par mail, ainsi que les **thèmes Sparkle** issus du projet
+[Sparkle](https://github.com/lowserzeditexe-lab/Sparkle) (multi-sélection de 1 à 4 palettes *Obsidienne*, *Lapis*, *Améthyste* et *Écarlate*,
+fondu fixe ou animé uniforme/directionnel sur 8 directions, durée réglable, lignes de contour topographiques animées, réaction au curseur et
+ondes au clic, accessibles dans *Paramètres → Apparence* avec un lien direct vers le projet Sparkle). Tout se règle dans les paramètres. Téléchargez `smooth.exe`
 depuis la [dernière version](https://github.com/networkchannel/smooth-island/releases/latest), puis essayez-la sans rien changer avec `smooth.exe --try`.
 
 Vous passez par une IA (Claude Code, Codex, Antigravity…) ? Collez-lui [ce prompt](#let-an-ai-install-it) : elle l’installe et répond dans votre langue.
@@ -297,7 +329,7 @@ The film and the banner above are code too: see [`film`](film).
 The program is free software under the [GNU GPL, version 3](LICENSE). `motion`, `shapes` and `compose` can be used in anything, under
 MIT or Apache 2.0. Weather data by [Open-Meteo](https://open-meteo.com), CC BY 4.0.
 
-Copyright of Smooth: fursonek and the contributors of Smooth. Changes for smooth-island were made in December 2026; the history of this repository shows each of them.
+Copyright of Smooth: fursonek and the contributors of Smooth. Changes for smooth-island were made in December 2026; the history of this repository shows each of them. Sparkle theme palettes, gradients and topographic contour aesthetics are ported from the [Sparkle](https://github.com/lowserzeditexe-lab/Sparkle) project.
 
 Smooth and smooth-island are independent projects, not affiliated with or endorsed by Microsoft or Apple. Windows is a trademark of Microsoft,
 Dynamic Island one of Apple. The logos of Claude and OpenAI belong to their owners.

@@ -67,8 +67,30 @@ pub fn run(args: &[String]) -> Result<()> {
         };
         if has("liquid") {
             st.cfg.look.glass = smooth_core::config::Glass::Liquid;
-            st.pal = Palette::new(st.pal.dark, st.pal.accent, smooth_compose::glass::tint(st.cfg.look.tint, true));
         }
+        if let Some(sp) = val("sparkle") {
+            let list: Vec<_> = sp.split('+').filter_map(smooth_core::config::SparkleTheme::parse).filter(|t| *t != smooth_core::config::SparkleTheme::None).collect();
+            st.cfg.look.set_sparkle_colors(list);
+            if let Some(a) = val("angle").and_then(|s| s.parse::<u16>().ok()) {
+                st.cfg.look.sparkle_direction = a;
+            }
+            if has("static") {
+                st.cfg.look.sparkle_animate_fade = false;
+            }
+            if has("uniform") {
+                st.cfg.look.sparkle_directional = false;
+            }
+            if has("nolines") {
+                st.cfg.look.sparkle_lines = false;
+            }
+        }
+        let strength = smooth_compose::glass::tint(st.cfg.look.tint, st.cfg.look.glass == smooth_core::config::Glass::Liquid);
+        if let Some(pal) = st.cfg.look.sparkle_look(strength, false).and_then(|s| s.palette(val("accent").and_then(Color::parse), strength)) {
+            st.pal = pal;
+        } else if has("liquid") {
+            st.pal = Palette::new(st.pal.dark, st.pal.accent, strength);
+        }
+        let sparkle_time: f32 = val("time").and_then(|s| s.parse().ok()).unwrap_or(if st.cfg.look.effective_sparkle_colors().len() > 1 { 1.8 } else { 0.0 });
         if let Some(mode) = val("island").filter(|_| name == "bar" || name.starts_with("pill-") || name.starts_with("settings")) {
             st.cfg.bar.dynamic_island = true;
             if name == "bar" {
@@ -93,7 +115,7 @@ pub fn run(args: &[String]) -> Result<()> {
         // The first pass finds out which pictures are needed.
         for _ in 0..2 {
             gfx.shared.cut();
-            let (w, h, px) = paint(&gfx, &st, &list, scale, val("bg").and_then(Color::parse))?;
+            let (w, h, px) = paint(&gfx, &st, &list, scale, val("bg").and_then(Color::parse), sparkle_time)?;
             let wanted: Vec<String> = st.wanted.borrow_mut().drain().collect();
             for k in wanted {
                 let i = crate::icons::load(&k, None).map(|p| Bitmap::new(p.w, p.h, p.bgra));
@@ -431,11 +453,48 @@ fn agent(title: &str, phase: Phase) -> Agent {
 }
 
 /// `wall`: the blurred wallpaper and where it lies.
-fn glass(p: &mut Painter, st: &State, what: &What, r: Rect, wall: Option<(&Bitmap, Rect)>) {
+fn glass(p: &mut Painter, st: &State, what: &What, r: Rect, wall: Option<(&Bitmap, Rect)>, sparkle_time: f32) {
     let radius = views::radius(what, r.h);
     let pill = matches!(what, What::Island(Island::Pill)) && st.cfg.bar.dynamic_island;
+    let is_island = matches!(what, What::Island(_));
+    let strength = smooth_compose::glass::tint(st.cfg.look.tint, st.cfg.look.glass == smooth_core::config::Glass::Liquid);
+    let sparkle = st.cfg.look.sparkle_look(strength, false);
+
+    if let Some(sp) = sparkle {
+        if !is_island {
+            for i in (1..=14).rev() {
+                let g = i as f32 * 1.6;
+                p.fill(rect(r.x - g, r.y - g + 5.0, r.w + 2.0 * g, r.h + 2.0 * g), radius + g, Color::BLACK.alpha(0.018));
+            }
+        }
+        if let Some((b, whole)) = wall.filter(|_| !pill) {
+            for (by, d) in smooth_compose::glass::BENDS {
+                let a = r.inset(by, by);
+                p.pane(b, whole, a, (radius - by).max(0.0), (r.w / (r.w + d * 2.0), r.h / (r.h + d * 2.0)));
+            }
+        }
+        let compact = r.h < 84.0 || pill;
+        let mesh = if sp.contours { smooth_core::sparkle::ContourMesh::build(r.w, r.h, compact) } else { Default::default() };
+        let mut scratch = Vec::new();
+        let tone = if pill { st.islands.get(&1).and_then(|i| i.tone) } else { None };
+        p.inner(r, |p| {
+            smooth_compose::sparkle::paint_sparkle(p, p.area(), radius, &sp, pill, tone, sparkle_time, &mesh, None, &[], &mut scratch);
+        });
+        if wall.is_some() && !pill {
+            use smooth_compose::glass::{liquid_rim_for, DEPTH, THICK};
+            p.stroke_gradient(r, radius, THICK, &[(0.0, Color::WHITE.alpha(DEPTH[0])), (0.5, Color::WHITE.alpha(DEPTH[1])), (1.0, Color::WHITE.alpha(DEPTH[2]))], false);
+            p.stroke_gradient(r, radius, 1.0, &liquid_rim_for(&st.pal), true);
+        } else if is_island {
+            let (_, rim) = smooth_compose::glass::bar_colors(&st.pal, pill, tone);
+            p.stroke(r, radius, 1.0, rim[1]);
+        } else {
+            p.stroke(r, radius, 1.0, st.pal.rim);
+        }
+        return;
+    }
+
     if let Some((b, whole)) = wall.filter(|_| !pill) {
-        use smooth_compose::glass::{bar_colors, liquid_rim, BENDS, DEPTH, THICK};
+        use smooth_compose::glass::{bar_colors, liquid_rim_for, BENDS, DEPTH, THICK};
         for (by, d) in BENDS {
             let a = r.inset(by, by);
             p.pane(b, whole, a, (radius - by).max(0.0), (r.w / (r.w + d * 2.0), r.h / (r.h + d * 2.0)));
@@ -444,7 +503,7 @@ fn glass(p: &mut Painter, st: &State, what: &What, r: Rect, wall: Option<(&Bitma
         p.fill_gradient(r, radius, &[(0.0, c[0]), (0.36, c[1]), (1.0, c[2])], false);
         let k = if st.pal.dark { 1.0 } else { 2.0 };
         p.stroke_gradient(r, radius, THICK, &[(0.0, Color::WHITE.alpha(DEPTH[0] * k)), (0.5, Color::WHITE.alpha(DEPTH[1] * k)), (1.0, Color::WHITE.alpha(DEPTH[2] * k))], false);
-        p.stroke_gradient(r, radius, 1.0, &liquid_rim(st.pal.dark), true);
+        p.stroke_gradient(r, radius, 1.0, &liquid_rim_for(&st.pal), true);
         return;
     }
     if let What::Island(i) = what {
@@ -510,7 +569,7 @@ pub fn view(p: &mut Painter, st: &State, ctx: Ctx, w: &What, r: Rect) -> Out {
     });
     out
 }
-fn paint(gfx: &Rc<Gfx>, st: &State, list: &[What], scale: f32, background: Option<Color>) -> Result<(u32, u32, Vec<u8>)> {
+fn paint(gfx: &Rc<Gfx>, st: &State, list: &[What], scale: f32, background: Option<Color>, sparkle_time: f32) -> Result<(u32, u32, Vec<u8>)> {
     let sh = &gfx.shared;
     let mut ctx = Ctx { apps: 10, monitor: 1, w: 1920.0, h: 1080.0 };
     let (w, h) = match list.first() {
@@ -539,13 +598,13 @@ fn paint(gfx: &Rc<Gfx>, st: &State, list: &[What], scale: f32, background: Optio
                 for (i, r) in all {
                     let r = if crate::overlay::is_top(st, i) { r } else { r.offset(0.0, h - ctx.h) };
                     let what = What::Island(i);
-                    glass(p, st, &what, r, wall);
+                    glass(p, st, &what, r, wall, sparkle_time);
                     view(p, st, ctx, &what, r);
                 }
             }
             Some(x) => {
                 let r = rect(40.0, 40.0, w - 80.0, h - 80.0);
-                glass(p, st, x, r, wall);
+                glass(p, st, x, r, wall, sparkle_time);
                 view(p, st, ctx, x, r);
             }
         }
