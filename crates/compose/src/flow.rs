@@ -178,7 +178,10 @@ impl Scene {
             dev.CreateRenderTargetView(&chain.GetBuffer::<ID3D11Texture2D>(0)?, None, Some(&mut target))?;
             let mut sampler = None;
             let clamp = D3D11_TEXTURE_ADDRESS_CLAMP;
-            dev.CreateSamplerState(&D3D11_SAMPLER_DESC { Filter: D3D11_FILTER_MIN_MAG_MIP_LINEAR, AddressU: clamp, AddressV: clamp, AddressW: clamp, MaxLOD: f32::MAX, ..Default::default() }, Some(&mut sampler))?;
+            dev.CreateSamplerState(
+                &D3D11_SAMPLER_DESC { Filter: D3D11_FILTER_MIN_MAG_MIP_LINEAR, AddressU: clamp, AddressV: clamp, AddressW: clamp, MaxLOD: f32::MAX, ..Default::default() },
+                Some(&mut sampler),
+            )?;
             let (v, p) = (compile(s!("vs"), s!("vs_4_0"))?, compile(s!("ps"), s!("ps_4_0"))?);
             let (mut vs, mut ps) = (None, None);
             dev.CreateVertexShader(bytes(&v), None, Some(&mut vs))?;

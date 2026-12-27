@@ -219,7 +219,9 @@ impl LiveWall {
             Ok((root, target, flow))
         })();
         match setup {
-            Ok((root, target, flow)) => Ok(Self { hwnd: hwnd.0 as isize, parent: parent.0 as isize, defview: defview.0 as isize, root, flow, clock: None, picture: picture.clone(), area, _target: target, paused: false }),
+            Ok((root, target, flow)) => {
+                Ok(Self { hwnd: hwnd.0 as isize, parent: parent.0 as isize, defview: defview.0 as isize, root, flow, clock: None, picture: picture.clone(), area, _target: target, paused: false })
+            }
             Err(e) => {
                 unsafe {
                     let _ = DestroyWindow(hwnd);

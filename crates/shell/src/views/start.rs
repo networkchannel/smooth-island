@@ -314,7 +314,7 @@ mod tests {
     use super::*;
     #[test]
     fn pinned_entries_stay_in_their_category_and_empty_filters_fall_back() {
-        let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, french: false, polish: false, accent: None };
+        let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None };
         let mut st = State::new(Default::default(), look);
         st.cfg.search.all_apps = true;
         st.cfg.bar.start_pins = Some(vec!["orbit".into()]);

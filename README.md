@@ -1,28 +1,50 @@
-<p align="center"><img src="docs/images/banner.webp" width="100%" alt="The bar over three wallpapers: its glass takes their colours while the pill shows music, a message and the volume"></p>
-<h1 align="center">Smooth — Liquid Glass &amp; Dynamic Island Edition</h1>
-<p align="center">A native Windows 11 shell in Rust featuring an iPhone-inspired Dynamic Island, official Apple spring physics, a GPU-animated Liquid Glass wallpaper layer, full French localization, and game-ready fullscreen handling.</p>
+<p align="center"><img src="docs/images/island-bar.png" width="100%" alt="The island with a song at the top of the screen, and the bar with processor, graphics card, memory, apps and status below"></p>
+<h1 align="center">smooth-island</h1>
+<p align="center">An alternative version of <a href="https://github.com/fursonek/smooth">Smooth</a>, the shell for Windows 11, with a Dynamic Island at the top of the screen.</p>
+<p align="center"><a href="https://github.com/networkchannel/smooth-island/releases/latest">Download</a> · <a href="CHANGELOG.md">What is new</a> · <a href="#en-français">En français</a> · <a href="https://github.com/fursonek/smooth">The original</a></p>
 
-> **Fork attribution:** Based on [fursonek/smooth](https://github.com/fursonek/smooth), licensed under **GPL-3.0-only**. All credits for the original shell architecture, DirectComposition glass renderer, and taskbar safety guard go to the upstream author.
+> **Entirely based on [fursonek/smooth](https://github.com/fursonek/smooth).** The shell, its glass, its springs and its care for your
+> taskbar are the work of fursonek and the contributors of Smooth. This is a modified version of Smooth 0.6.0, not made or supported by them,
+> under the same licence, the GPL 3.0. If something is wrong here, report it here and not there.
 
-## What's new in this fork
+## What is different from Smooth
 
-- **Dynamic Island (top center, OLED Liquid Glass)** : floating capsule under the webcam with multi-layer camera lens, FaceID optical slot, privacy indicator halo (camera/microphone), live battery badge, and high-contrast OLED palette for media (squircle cover glow + inline Play/Pause + live waveform), timers, volume, screenshots, and notifications.
-- **Official Apple Dynamic Island spring physics** (`crates/motion`) : asymmetric springs calibrated for expansion (`response ~0.38s, damping ~0.70`), crisp collapse (`damping ~0.80`), and morphing (`damping ~0.72`), plus anisotropic GPU jelly squash-and-stretch and hover breathing scale.
-- **GPU-animated Liquid Glass wallpaper** (`crates/shell/src/live_wall.rs`) : native `Windows.UI.Composition` forever-looping Ken Burns motion + drifting radial light orbs + subtle top OLED vignette rendered strictly behind desktop icons (`SHELLDLL_DefView`) on Windows 11 24H2/25H2. Costs zero CPU and automatically pauses during fullscreen apps/games or when the screen is off.
-- **Centered dock & auto-hide** : enlarged centered app container with flanking widgets when `dynamic_island = true`; with `hide = "always"`, the bottom bar closes automatically when the pointer leaves its level while the Dynamic Island remains visible on the desktop.
-- **Fullscreen gaming fixes** :
-  - Atomic `[0xE8 down, 0xE8 up, vk up]` release sequence in the low-level keyboard hook (`crates/platform/src/keys.rs`) so pressing `Win` never triggers both the Windows 11 Start Menu and Smooth.
-  - Fullscreen-only `Win` trigger: moving the cursor/camera down in games (e.g., Fortnite) never opens the taskbar.
-  - `HWND_TOPMOST` Z-order reinforcement and `AttachThreadInput` focus fallback for reliable switching above borderless games.
-- **Complete French localization** (`crates/core/src/fr.txt`) : selectable via `language = "fr"` or automatic system detection.
-- **Safety helper scripts** (`scripts/`) : detached launcher (`smooth-launch.ps1`), emergency taskbar recovery (`smooth-rescue.ps1`), and clean uninstaller (`smooth-uninstall.ps1`).
+- **The island** sits at the top of the screen, apart from the bar. It shows the song, a timer, the next event, the volume, a login code
+  or a notification, and grows for each of them. It shrinks or tucks itself away when a window needs the space under it, takes a shade of dark
+  windows so that it stays visible, and comes back when the pointer rests at the top.
+- **The limits of Claude and Codex** are next to the time or the song, each with its logo. Smooth asks the Claude Code on your computer for them.
+  Antigravity is supported too, through its own command line.
+- **The bar** can be made of liquid glass. Processor, graphics card and memory share one island, and the graphics card has a panel with the
+  programs that use it the most. Icons grow in a wave under the pointer.
+- **Login codes from mails** are found in more of their forms, also in French, and can be copied by themselves.
+- **Notifications of your phone** arrive through Phone Link.
+- **The desktop** can have an animated wallpaper that rests while windows cover it.
+- **Apps** in Start are sorted into apps, games, tools and others.
+- **Persistence mode** keeps Smooth running, and above the taskbar of Windows.
+
+Nearly all of it can be changed or switched off in the settings. The texts that only exist here are in English, French and Polish.
+
+| | | |
+|---|---|---|
+| ![A song in the island](docs/images/island-music.png) | ![The date, the time and the limits of Claude and Codex](docs/images/island-limits.png) | ![A focus timer in the island](docs/images/island-timer.png) |
+
+### En français
+
+**smooth-island** est une version alternative de [Smooth](https://github.com/fursonek/smooth), entièrement basée sur ce projet de fursonek et de
+ses contributeurs. Elle ajoute une Dynamic Island en haut de l'écran, les limites de Claude Code et de Codex, une barre en verre liquide, la
+carte graphique à côté du processeur et de la mémoire, et la copie des codes reçus par mail. Tout se règle dans les paramètres. Téléchargez `smooth.exe`
+depuis la [dernière version](https://github.com/networkchannel/smooth-island/releases/latest), puis essayez-la sans rien changer avec `smooth.exe --try`.
+
+## What Smooth is
+
+The rest of this page comes from Smooth and holds for this version too. Its pictures show the original.
 
 ![Dark theme: quick settings, home panel and Start above the bar](docs/images/dark.jpg)
 
 Smooth takes the place of the taskbar, the Start menu, Alt+Tab and the quick settings. It is one native program
 written in Rust, drawn by the compositor that Windows itself uses. No browser engine, no background service, no account.
 
-> **State: 0.5, early.** It runs, and it is careful with your taskbar, but it is young, so expect
+> **State: early.** It runs, and it is careful with your taskbar, but it is young, so expect
 > rough edges. `smooth --try` starts it next to the normal taskbar and changes nothing.
 
 ## What it does
@@ -66,7 +88,7 @@ its file is, or uninstalls it.
 **AI plan limits** of all your accounts are one small mark on the bar, a ring for each that empties as the plan is used,
 quiet until little is left. A click shows how much of every limit is left, when it starts over, and whether it will last at
 this pace. The numbers come from what other programs keep on your computer: [T3 Code](https://github.com/pingdotgg/t3code)
-(every account you use in it), Claude Code, Codex, or [any file or address of your own](#limits-from-anywhere).
+(every account you use in it), the Claude app, Claude Code, Codex, or [any file or address of your own](#limits-from-anywhere).
 
 **Agents.** If you let several of them work in T3 Code, the pill can tell you when one is done, has a question or needs your
 permission, and a click opens that thread. Off until you switch it on under *Notifications*.
@@ -76,14 +98,20 @@ mode, colour picker, night light, and the icons other programs keep in the notif
 
 ![Light theme: weather, home panel and Start](docs/images/light.jpg)
 
-Colours follow the wallpaper. There is a dark and a light theme, English and Polish, keyboard control everywhere, names
-and values for screen readers, and no movement when Windows is told to show no animations.
+Colours follow the wallpaper. There is a dark and a light theme, keyboard control everywhere, names and values for screen readers,
+and no movement when Windows is told to show no animations.
+
+**Languages:** English, Čeština, Deutsch, Español, Français, Italiano, Magyar, Polski, Português, Tiếng Việt, Türkçe, Русский, 日本語,
+简体中文, 繁體中文 and 한국어. Smooth follows the display language of Windows, or the one you choose under *Settings → General*. A better word
+or another language is [a small change](CONTRIBUTING.md#languages).
 
 | Keys | |
 |---|---|
-| <kbd>Win</kbd> | Start and search |
+| <kbd>Win</kbd> or <kbd>Ctrl</kbd>+<kbd>Esc</kbd> | Start and search |
 | <kbd>Win</kbd>+<kbd>1</kbd>…<kbd>9</kbd> | that app on the bar; with <kbd>Shift</kbd> a new window |
 | <kbd>Win</kbd>+<kbd>A</kbd> | quick settings |
+| <kbd>Win</kbd>+<kbd>N</kbd> | notifications in the home panel |
+| <kbd>Win</kbd>+<kbd>Ctrl</kbd>+<kbd>V</kbd> | volume of each app, and where the sound goes |
 | <kbd>Win</kbd>+<kbd>B</kbd> | focus the first notification-area icon in quick settings. Use the arrows to choose one and <kbd>Shift</kbd>+<kbd>F10</kbd> or the Menu key to open its menu |
 | <kbd>Win</kbd>+<kbd>V</kbd> | what you copied; <kbd>Ctrl</kbd>+<kbd>Enter</kbd> copies it without pasting, <kbd>Ctrl</kbd>+<kbd>P</kbd> keeps it, <kbd>Ctrl</kbd>+<kbd>Tab</kbd> shows only pictures, texts or files |
 | <kbd>Alt</kbd>+<kbd>Tab</kbd> | windows |
@@ -98,6 +126,9 @@ If the bar is at the top, panels open below it. Turn the switch off to let the i
 
 To show the bar on the main monitor alone, turn off *Settings → Bar → On every screen*. With a bar on every screen, *Open apps* below it chooses
 whether each shows all open apps or only those with a window on that screen.
+
+Turn on *Settings → Bar → Islands → Show desktop* for a button in the corner that works like <kbd>Win</kbd>+<kbd>D</kbd>.
+Click it to show the desktop and click again to bring your windows back. Drag it along the bar to move it.
 
 To keep a notification-area icon on the bar, open quick settings and choose *Pin icons* beside *In the background*.
 You can also use *Settings → Bar → Tray icons*. Pinned icons appear together while their apps are running.
@@ -115,7 +146,7 @@ Replacing a part of the system is only acceptable if it can never leave you with
 
 ## Getting it
 
-Download `smooth.exe` from the [latest release](https://github.com/fursonek/smooth/releases/latest). It is one file:
+Download `smooth.exe` from the [latest release](https://github.com/networkchannel/smooth-island/releases/latest). It is one file:
 
 ```
 smooth.exe --try        beside the Windows taskbar, no keys taken
@@ -126,22 +157,26 @@ smooth.exe --install    copies it to your programs, with a shortcut
 The file is not signed, so Windows may warn about it the first time. To build it yourself, get [Rust](https://rustup.rs) and the
 Visual Studio C++ build tools, and run `cargo build --release`; the program is then in `target\release`.
 
-`--quit` ends it, and `--uninstall` (or *Installed apps* in Windows) removes it. Settings, to-dos and the rest live in
-`%LOCALAPPDATA%\Smooth`; `config.toml` can be edited by hand.
+`--quit` ends it, and `--uninstall` (or *Installed apps* in Windows) removes it, with everything it added elsewhere. Settings, to-dos and the rest live in
+`%LOCALAPPDATA%\Smooth`; `config.toml` can be edited by hand. They are only deleted if you say so.
 
 Needs Windows 11 on x64. So far it has run on one build of Windows, 26300.
 
-**Updates** come from inside. When there is a new version, the pill says so; a click shows what is new, and *Update now* brings
-it. Smooth is back within a second or two, with a running timer still running. If the new version does not start, the old one takes its place
+`smooth.exe` takes the place of Smooth if you have it: both use the same folders and settings, so only one of them can be installed.
+
+**Updates** come from inside, from the releases of smooth-island and not from those of Smooth. When there is a new version, the pill says so; a click shows what is new, and *Update now* brings
+it. Smooth is back within a second or two, with the timer still running. If the new version does not start, the old one takes its place
 again. Nothing is installed without that click, and *Settings → About* has a switch to stop looking.
 
 ## What it costs
+
+Measured by the author of Smooth, with the original:
 
 Release build, Ryzen 7 9800X3D, Radeon RX 7900 XTX, Windows 11 build 26300, December 2026:
 
 | | |
 |---|---|
-| Program file | 3.6 MB, nothing beside it |
+| Program file | 4.2 MB, nothing beside it |
 | From starting it to seeing the bar | 120–150 ms |
 | Private memory, one 1080p screen | 25 MB; 36 MB after Start has shown its apps |
 | Private memory, three screens | 37 MB |
@@ -159,16 +194,19 @@ else talks to the network only once you switch it on:
 
 | | |
 |---|---|
-| New versions | nothing about you or your computer, to [GitHub](https://github.com/fursonek/smooth/releases) |
+| New versions | nothing about you or your computer, to [GitHub](https://github.com/networkchannel/smooth-island/releases) |
 | Weather | what you type to find your town, then its coordinates, to [Open-Meteo](https://open-meteo.com) |
 | GitHub activity | your public contributions page, once you enter a user name |
 | Calendars | the `.ics` addresses you add |
 | AI plan limits | the `https://` addresses you add, if any |
 
-Login codes are found by looking at notifications on your computer, and stay there. The clipboard list, pictures included, is
-a folder on your computer and nothing else. It can be switched off, and leaves out what password managers mark as private. AI plan limits come from files T3 Code and Codex keep on your computer and from the
-status line of Claude Code, which you can connect in the settings; Smooth never signs in anywhere for them. The pictures of
-people in notifications come from the list of notifications Windows keeps.
+Login codes are found by looking at notifications on your computer, stay there, and are never written to the disk unless you
+pin one. The clipboard list, pictures included, is a folder on your computer and nothing else. It can be switched off, and
+leaves out what password managers mark as private. AI plan limits come from files T3 Code, the Claude app and Codex keep on
+your computer, from the status line of Claude Code if you connect it, and from asking the command lines of Claude Code and Antigravity
+(`claude -p /usage`), which use their own sign-in and connection. Each source can be switched off in the settings; Smooth never
+signs in anywhere for them. The pictures of people in notifications come from the list of notifications Windows keeps, which
+is only read while the home panel, the pill or login codes need it.
 
 ## Limits from anywhere
 
@@ -215,4 +253,7 @@ The film and the banner above are code too: see [`film`](film).
 The program is free software under the [GNU GPL, version 3](LICENSE). `motion`, `shapes` and `compose` can be used in anything, under
 MIT or Apache 2.0. Weather data by [Open-Meteo](https://open-meteo.com), CC BY 4.0.
 
-Smooth is an independent project, not affiliated with or endorsed by Microsoft. Windows is a trademark of Microsoft.
+Copyright of Smooth: fursonek and the contributors of Smooth. Changes for smooth-island were made in December 2026; the history of this repository shows each of them.
+
+Smooth and smooth-island are independent projects, not affiliated with or endorsed by Microsoft or Apple. Windows is a trademark of Microsoft,
+Dynamic Island one of Apple. The logos of Claude and OpenAI belong to their owners.
