@@ -1,7 +1,7 @@
 <p align="center"><img src="docs/images/island-bar.png" width="100%" alt="The island with a song at the top of the screen, and the bar with processor, graphics card, memory, apps and status below"></p>
 <h1 align="center">smooth-island</h1>
 <p align="center">An alternative version of <a href="https://github.com/fursonek/smooth">Smooth</a>, the shell for Windows 11, with a Dynamic Island at the top of the screen.</p>
-<p align="center"><a href="https://github.com/networkchannel/smooth-island/releases/latest">Download</a> · <a href="CHANGELOG.md">What is new</a> · <a href="#en-français">En français</a> · <a href="https://github.com/fursonek/smooth">The original</a></p>
+<p align="center"><a href="https://github.com/networkchannel/smooth-island/releases/latest">Download</a> · <a href="CHANGELOG.md">What is new</a> · <a href="#let-an-ai-install-it">Let an AI install it</a> · <a href="#en-français">En français</a> · <a href="https://github.com/fursonek/smooth">The original</a></p>
 
 > **Entirely based on [fursonek/smooth](https://github.com/fursonek/smooth).** The shell, its glass, its springs and its care for your
 > taskbar are the work of fursonek and the contributors of Smooth. This is a modified version of Smooth 0.6.0, not made or supported by them,
@@ -35,6 +35,8 @@ Nearly all of it can be changed or switched off in the settings. The texts that 
 ses contributeurs. Elle ajoute une Dynamic Island en haut de l'écran, les limites de Claude Code et de Codex, une barre en verre liquide, la
 carte graphique à côté du processeur et de la mémoire, et la copie des codes reçus par mail. Tout se règle dans les paramètres. Téléchargez `smooth.exe`
 depuis la [dernière version](https://github.com/networkchannel/smooth-island/releases/latest), puis essayez-la sans rien changer avec `smooth.exe --try`.
+
+Vous passez par une IA (Claude Code, Codex, Antigravity…) ? Collez-lui [ce prompt](#let-an-ai-install-it) : elle l’installe et répond dans votre langue.
 
 ## What Smooth is
 
@@ -157,6 +159,45 @@ smooth.exe --install    copies it to your programs, with a shortcut
 
 The file is not signed, so Windows may warn about it the first time. To build it yourself, get [Rust](https://rustup.rs) and the
 Visual Studio C++ build tools, and run `cargo build --release`; the program is then in `target\release`.
+
+### Let an AI install it
+
+Paste this into an assistant that can run commands on your PC, such as Claude Code, Codex or Antigravity:
+
+````text
+Install smooth-island on this PC and answer me in my language.
+It is a taskbar replacement for Windows 11 x64: https://github.com/networkchannel/smooth-island
+It is one ready-made file, smooth.exe. Do not clone the repository, do not install Rust, do not build anything.
+Do not use github.com/fursonek/smooth: that is the original, without the Dynamic Island and the liquid glass bar.
+
+1. Check that this is Windows 11 on x64. If not, stop and tell me.
+2. Tell me that it takes the place of the Windows taskbar and of the original Smooth, and wait for my yes.
+3. Run this in PowerShell, as a normal user, not as administrator:
+
+$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+$url = 'https://github.com/networkchannel/smooth-island/releases/latest/download'
+$dir = Join-Path $env:TEMP 'smooth-island'
+New-Item -ItemType Directory -Force $dir | Out-Null
+foreach ($f in 'smooth.exe', 'SHA256SUMS.txt') { Invoke-WebRequest "$url/$f" -OutFile "$dir\$f" -UseBasicParsing }
+$want = (Get-Content "$dir\SHA256SUMS.txt" -Raw).Trim().Split(' ')[0]
+if ((Get-FileHash "$dir\smooth.exe").Hash -ne $want) { throw 'The download is damaged. Do not start it.' }
+$p = Start-Process "$dir\smooth.exe" '--install' -PassThru
+if (-not $p.WaitForExit(60000)) { throw 'Smooth shows a message on the screen. Read it to me.' }
+Start-Sleep 5
+$exe = "$env:LOCALAPPDATA\Programs\Smooth\smooth.exe"
+Get-Process smooth | Select-Object Id, Path
+(Get-FileHash $exe).Hash -eq $want
+
+4. It worked if a process runs from that path and the last line is True. Do not use "Start-Process -Wait": it never comes back,
+   as Smooth keeps running.
+5. If Windows or an antivirus blocks the file, do not switch any protection off. Tell me what it says and let me decide.
+6. If my taskbar is missing afterwards, run: & "$env:LOCALAPPDATA\Programs\Smooth\smooth.exe" --restore
+7. At the end tell me: starting Smooth again opens its settings, "Installed apps" in Windows removes it, and to show
+   notifications it needs Settings > Privacy & security > Notifications in Windows, which I switch on myself.
+````
+
+### Afterwards
 
 `--quit` ends it, and `--uninstall` (or *Installed apps* in Windows) removes it, with everything it added elsewhere. Settings, to-dos and the rest live in
 `%LOCALAPPDATA%\Smooth`; `config.toml` can be edited by hand. They are only deleted if you say so.
