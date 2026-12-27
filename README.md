@@ -19,6 +19,7 @@
   programs that use it the most. Icons grow in a wave under the pointer.
 - **Login codes from mails** are found in more of their forms, also in French, and can be copied by themselves.
 - **Notifications of your phone** arrive through Phone Link.
+- **Windows of other programs** can have title bars of Mica or acrylic, dark ones too, and other corners.
 - **The desktop** can have an animated wallpaper that rests while windows cover it.
 - **Apps** in Start are sorted into apps, games, tools and others.
 - **Sparkle themes**, ported natively from the [Sparkle](https://github.com/lowserzeditexe-lab/Sparkle) project: pick 1 to 4 palettes (*Obsidian*, *Lapis*, *Amethyst*, *Scarlet*) with static or animated fades (uniform or 8-direction wipe), organic topographic contour lines, continuous motion, cursor distortion and click ripples across every panel, bar island and the Dynamic Island.
@@ -328,6 +329,8 @@ The film and the banner above are code too: see [`film`](film).
 
 The program is free software under the [GNU GPL, version 3](LICENSE). `motion`, `shapes` and `compose` can be used in anything, under
 MIT or Apache 2.0. Weather data by [Open-Meteo](https://open-meteo.com), CC BY 4.0.
+
+How to dress the windows of other programs was learnt from [Mica For Everyone](https://github.com/MicaForEveryone/MicaForEveryone), MIT.
 
 Copyright of Smooth: fursonek and the contributors of Smooth. Changes for smooth-island were made in December 2026; the history of this repository shows each of them. Sparkle theme palettes, gradients and topographic contour aesthetics are ported from the [Sparkle](https://github.com/lowserzeditexe-lab/Sparkle) project.
 

@@ -11,7 +11,7 @@ use crate::win::{self, Call, Ev};
 use smooth_compose::{Bitmap, Gfx};
 use smooth_core::agents::{Agent, Phase};
 use smooth_core::color::{Color, Palette};
-use smooth_core::config::{Agents, Animations, Config, DiskShows, Edge, Glass, Hide, Island, MotionSpeed, MotionStyle, Seat, Theme};
+use smooth_core::config::{Agents, Animations, Config, Corners, DiskShows, Edge, Glass, Hide, Island, Material, MotionSpeed, MotionStyle, Seat, Theme};
 use smooth_core::edit::TextBox;
 use smooth_core::i18n::tr;
 use smooth_core::release::{Memory, News, Version};
@@ -22,7 +22,7 @@ use smooth_core::usage::{self, Turn};
 use smooth_core::{rect, Rect};
 use smooth_motion::{Motion, Speed, Style};
 use smooth_platform as os;
-use smooth_platform::{audio, behind, keys, media, net, notify, power, taskbar, tray, util, wins};
+use smooth_platform::{audio, behind, frames, keys, media, net, notify, power, taskbar, tray, util, wins};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -174,6 +174,8 @@ pub struct App {
     pub night_light: smooth_core::night_light::Switch,
     pub unsaved: Unsaved,
     lister: wins::Lister,
+    /// Other programs' windows that look different because of us.
+    frames: frames::Frames,
     walls: HashMap<isize, Rc<Bitmap>>,
     /// How much room there is behind the island of a screen; None if Windows does not tell.
     behind: HashMap<isize, Option<behind::Strip>>,
@@ -319,6 +321,7 @@ impl App {
             night_light: Default::default(),
             unsaved: Unsaved::default(),
             lister: wins::Lister::default(),
+            frames: Default::default(),
             walls: HashMap::new(),
             behind: HashMap::new(),
             asked: 0,
@@ -1660,6 +1663,34 @@ impl App {
     }
 
     /// Read the list of windows and match them with apps.
+    /// The frames of other programs' windows, as the settings want them.
+    fn dress(&mut self) {
+        let (st, f) = (&self.st, &self.st.cfg.frames);
+        if self.run.trial || self.run.hands_off || !f.on() && self.frames.is_empty() {
+            return;
+        }
+        use windows::Win32::Graphics::Dwm::*;
+        let look = frames::Dress {
+            material: match f.material {
+                Material::Own => None,
+                Material::Mica => Some(DWMSBT_MAINWINDOW.0),
+                Material::Alt => Some(DWMSBT_TABBEDWINDOW.0),
+                Material::Acrylic => Some(DWMSBT_TRANSIENTWINDOW.0),
+            },
+            corners: match f.corners {
+                Corners::Own => None,
+                Corners::Square => Some(DWMWCP_DONOTROUND.0),
+                Corners::Small => Some(DWMWCP_ROUNDSMALL.0),
+                Corners::Round => Some(DWMWCP_ROUND.0),
+            },
+            dark: f.dark && frames::dark_programs(),
+        };
+        let left_alone = |w: &wins::Win| {
+            let exe = w.exe.to_lowercase();
+            exe.contains("\\steamapps\\common\\") || st.cfg.games.exes.iter().any(|e| exe.ends_with(&e.to_lowercase())) || st.owner.get(&w.hwnd).is_some_and(|id| f.except.contains(id))
+        };
+        self.frames.dress(st.wins.iter().map(|w| (w.hwnd, if left_alone(w) { Default::default() } else { look })));
+    }
     pub fn windows(&mut self) {
         let list = self.lister.list();
         let st = &mut self.st;
@@ -1702,6 +1733,7 @@ impl App {
         }
         st.attention.retain(|h| owner.contains_key(h));
         (st.wins, st.owner, st.tasks) = (list, owner, tasks);
+        self.dress();
         if let Some(id) = self.panel().and_then(|w| match w {
             What::Windows(id) => Some(id.clone()),
             _ => None,
@@ -2715,6 +2747,9 @@ impl App {
         if was.ai != now.ai {
             self.after(Tick::Limits, 0);
         }
+        if was.frames != now.frames || was.games != now.games {
+            self.dress();
+        }
         if now.general.updates && !was.general.updates {
             self.look_for_update();
         }
@@ -2775,6 +2810,7 @@ impl App {
         self.quit = true;
     }
     fn leave(&mut self) {
+        self.frames.give_back();
         self.screen_time();
         self.save();
         audio::stop_listening();

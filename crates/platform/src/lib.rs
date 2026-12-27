@@ -8,6 +8,7 @@ pub mod audio;
 pub mod behind;
 pub mod clipboard;
 pub mod files;
+pub mod frames;
 pub mod image;
 pub mod keys;
 pub mod media;

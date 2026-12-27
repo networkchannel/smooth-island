@@ -3,6 +3,15 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Smooth: what they will notice, in plain words.
 
+## 0.6.105
+
+### New
+
+- Mica for the windows of other programs. *Settings* → *Appearance* → *Windows of other programs* gives their title bars Mica, Mica Alt or acrylic,
+  makes the title bars of older programs dark, and has square, small or round corners. It is off until you choose something. Programs that draw their
+  own title bar show no difference, games are left alone, and a right click on an app in the bar leaves its windows out. When you switch it off or
+  quit Smooth, everything is as it was. Learnt from [Mica For Everyone](https://github.com/MicaForEveryone/MicaForEveryone).
+
 ## 0.6.104
 
 ### New

@@ -56,6 +56,10 @@ fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
             v.push(if t.is_some_and(|t| t.pinned) { i(g::UNPIN, tr("Unpin from the bar"), Act::Unpin(id.clone())) } else { i(g::PIN, tr("Pin to the bar"), Act::Pin(id.clone())) });
             v.push(if st.cfg.bar.icons.contains_key(id) { i(g::RESTART, tr("Original icon"), Act::ResetIcon(id.clone())) } else { i(g::PICTURE, tr("Change icon…"), Act::ChooseIcon(id.clone())) });
             v.push(i(g::HIDE, tr("Hide from the bar"), Act::HideApp(id.clone())));
+            if open && !game && st.cfg.frames.on() {
+                let (label, app) = (if st.cfg.frames.except.contains(id) { tr("Change the look of its windows") } else { tr("Leave its windows as they are") }, id.clone());
+                v.push(i(g::WINDOW, label, Act::Set(std::rc::Rc::new(move |c: &mut smooth_core::config::Config| c.frames.toggle(&app)))));
+            }
             if open {
                 v.push(None);
                 v.push(i(g::CLOSE, if windows > 1 { tr("Close all windows") } else { tr("Close") }, Act::CloseApp(id.clone())));

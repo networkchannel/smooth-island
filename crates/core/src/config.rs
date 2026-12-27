@@ -53,6 +53,14 @@ choice!(
     /// `Liquid`: clear glass that bends what is behind its edges.
     Glass { Live, Liquid, Wallpaper, Solid }
 );
+choice!(
+    /// What the title bars of other programs are made of. `Alt` is the darker Mica of windows with tabs.
+    Material { Own, Mica, Alt, Acrylic }
+);
+choice!(
+    /// How round the corners of other programs' windows are.
+    Corners { Own, Square, Small, Round }
+);
 choice!(Theme { Dark, Light, Auto });
 choice!(SparkleTheme { None, Obsidian, Lapis, Amethyst, Scarlet });
 
@@ -241,6 +249,7 @@ pub struct Config {
     pub search: SearchCfg,
     pub alerts: Alerts,
     pub games: Games,
+    pub frames: Frames,
     pub feeds: Feeds,
     pub ai: Ai,
 }
@@ -671,6 +680,28 @@ impl Default for Alerts {
         }
     }
 }
+/// The look of other programs' windows. By default nobody touches them.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Frames {
+    pub material: Material,
+    pub corners: Corners,
+    /// Dark title bars also for programs that do not know about them, while programs are dark in Windows.
+    pub dark: bool,
+    /// The apps whose windows stay as they are.
+    pub except: Vec<String>,
+}
+impl Frames {
+    pub fn on(&self) -> bool {
+        self.material != Material::Own || self.corners != Corners::Own || self.dark
+    }
+    pub fn toggle(&mut self, id: &str) {
+        match self.except.iter().position(|x| x == id) {
+            Some(i) => drop(self.except.remove(i)),
+            None => self.except.push(id.into()),
+        }
+    }
+}
 impl Default for Games {
     fn default() -> Self {
         Self { step_aside: true, exes: vec![] }
@@ -725,6 +756,7 @@ impl Config {
             search: section(&t, "search"),
             alerts: section(&t, "alerts"),
             games: section(&t, "games"),
+            frames: section(&t, "frames"),
             feeds: section(&t, "feeds"),
             ai: section(&t, "ai"),
         };

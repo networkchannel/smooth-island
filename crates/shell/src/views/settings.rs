@@ -278,6 +278,21 @@ fn rows(l: &mut List, p: Page) {
             }
             accent(l);
             l.field(tr("Typeface"), tr("Name of an installed font; empty for the system one"), Field::Font, "Segoe UI");
+            l.section(tr("Windows of other programs"));
+            l.pick(
+                tr("Title bars"),
+                tr("Programs that draw their own stay as they are"),
+                picks!(cfg.frames.material, frames.material; tr("Unchanged") => Material::Own, "Mica" => Material::Mica, "Mica Alt" => Material::Alt, tr("Acrylic") => Material::Acrylic),
+            );
+            l.toggle(tr("Dark title bars"), tr("Also for older programs, while Windows shows programs in dark"), cfg.frames.dark, |c| c.frames.dark ^= true);
+            l.pick(
+                tr("Corners"),
+                "",
+                picks!(cfg.frames.corners, frames.corners; tr("Unchanged") => Corners::Own, tr("Square") => Corners::Square, tr("Small") => Corners::Small, tr("Round") => Corners::Round),
+            );
+            if cfg.frames.on() {
+                l.note(tr("A right click on an app in the bar leaves its windows out. Games are never touched."));
+            }
             l.section(tr("Motion"));
             l.pick(
                 tr("Animations"),
