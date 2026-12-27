@@ -873,14 +873,27 @@ impl State {
             t.until = Instant::now() + if more { t.time.min(Toast::SHORT) } else { t.time };
         }
     }
+    /// What tells senders apart. A program can go by several ids, but has one name.
+    fn note_from(&self, n: &os::notify::Note) -> String {
+        if n.app.trim().is_empty() {
+            self.sender(n)
+        } else {
+            n.app.trim().to_lowercase()
+        }
+    }
+    /// Notifications that need not be kept.
+    pub fn stale_notes(&self, now: i64) -> Vec<u32> {
+        let from: Vec<String> = self.notes.iter().map(|n| self.note_from(n)).collect();
+        let items = self.notes.iter().zip(&from).map(|(n, from)| smooth_core::notes::Item { id: n.id, from, aumid: &n.aumid, title: &n.title, body: &n.body, at: n.at });
+        smooth_core::notes::surplus(items.collect(), now, self.cfg.alerts.keep_hours)
+    }
     /// The notifications by sender. Whoever wrote last is first.
     pub fn note_groups(&self) -> Vec<(String, Vec<&os::notify::Note>)> {
         let mut all: Vec<_> = self.notes.iter().collect();
         all.sort_by_key(|n| std::cmp::Reverse(n.at));
         let mut groups: Vec<(String, Vec<&os::notify::Note>)> = vec![];
         for n in all {
-            let from = self.sender(n);
-            let from = if from.is_empty() { n.app.clone() } else { from };
+            let from = self.note_from(n);
             match groups.iter_mut().find(|g| g.0 == from) {
                 Some(g) => g.1.push(n),
                 None => groups.push((from, vec![n])),

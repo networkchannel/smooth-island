@@ -592,6 +592,7 @@ impl App {
                 self.desktop_clock();
                 self.power();
                 self.screen_time();
+                self.tidy_notes();
                 self.after(Tick::Minute, (60 - self.st.now.rem_euclid(60)) as u64 * 1000 + 20);
             }
             Tick::Second => {
@@ -1046,6 +1047,11 @@ impl App {
         }
         if self.st.active != h {
             self.screen_time();
+            // Also those that came while it was in front.
+            for w in [self.st.active, h] {
+                let app = self.st.owner.get(&w).cloned().unwrap_or_default();
+                self.read_notes(&app);
+            }
             self.st.active = h;
             self.st.attention.remove(&h);
             self.dirty |= topic::APPS;
@@ -2298,6 +2304,7 @@ impl App {
                     }
                     self.toast(n);
                 }
+                self.tidy_notes();
             }
         }
         self.dirty |= topic::NOTES;

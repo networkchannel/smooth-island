@@ -299,6 +299,10 @@ pub struct Alerts {
     pub in_pill: bool,
     /// Keep Windows from showing the same ones in a corner.
     pub hide_banners: bool,
+    /// How many hours they stay in the list. 0 keeps all that Windows keeps.
+    pub keep_hours: u32,
+    /// Opening an app clears what it had to say.
+    pub read_on_open: bool,
     pub codes: bool,
     /// Put a login code on the clipboard as soon as it comes.
     pub copy_codes: bool,
@@ -436,7 +440,19 @@ impl Default for SearchCfg {
 }
 impl Default for Alerts {
     fn default() -> Self {
-        Self { do_not_disturb: false, in_pill: true, hide_banners: true, codes: true, copy_codes: false, seconds: 6, agents: Agents::Off, shots: true, muted: vec![] }
+        Self {
+            do_not_disturb: false,
+            in_pill: true,
+            hide_banners: true,
+            keep_hours: 24,
+            read_on_open: true,
+            codes: true,
+            copy_codes: false,
+            seconds: 6,
+            agents: Agents::Off,
+            shots: true,
+            muted: vec![],
+        }
     }
 }
 impl Default for Games {
@@ -520,6 +536,7 @@ impl Config {
         if !matches!(self.look.accent.as_str(), "" | "windows") && Color::parse(&self.look.accent).is_none() {
             self.look.accent.clear();
         }
+        self.alerts.keep_hours = self.alerts.keep_hours.min(168);
         self.alerts.seconds = self.alerts.seconds.clamp(2, 60);
         self.home.focus_minutes = self.home.focus_minutes.clamp(1, 240);
     }

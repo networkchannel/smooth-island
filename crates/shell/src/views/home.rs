@@ -279,9 +279,13 @@ fn row_height(t: Tab) -> f32 {
     }
 }
 const HEAD: f32 = 36.0;
-/// What of a group is on show: whether it has a heading, and how many of it.
+/// What of a group is on show: whether it has a heading, and how many of it. A closed one is a single row.
 fn shown(st: &State, from: &str, n: usize) -> (bool, usize) {
-    (n > 1, if n > 1 && !st.note_open.contains(from) { 1 } else { n })
+    if n > 1 && st.note_open.contains(from) {
+        (true, n)
+    } else {
+        (false, 1)
+    }
 }
 fn list_height(st: &State, t: Tab) -> f32 {
     if t != Tab::Notes {
@@ -294,18 +298,18 @@ fn list_height(st: &State, t: Tab) -> f32 {
     st.note_groups().iter().map(of).sum()
 }
 /// Who a group of notifications is from, and how many there are.
-fn note_head(ui: &mut Ui, mut r: Rect, from: &str, notes: &[&smooth_platform::notify::Note], open: bool) {
+fn note_head(ui: &mut Ui, mut r: Rect, from: &str, notes: &[&smooth_platform::notify::Note]) {
     let c = ui.c;
     let n = notes[0];
     let name = if n.app.is_empty() { ui.st.app_name(from) } else { n.app.clone() };
     let s = ui.spot(rect(r.x, r.y + 2.0, r.w, r.h - 4.0), &format!("{name}, {}", notes.len()), 12.0, Act::NoteGroup(from.into()));
-    s.detail = if open { tr("Show less") } else { tr("Show all") }.into();
+    s.detail = tr("Show less").into();
     r.cut_left(8.0);
     let icon = if n.aumid.is_empty() { IconRef::Glyph(g::BELL) } else { IconRef::App(ui.st.sender(n)) };
     ui.picture(&icon, r.cut_left(20.0).center(20.0, 20.0));
     r.cut_left(9.0);
     ui.icon_button(r.cut_right(30.0).center(28.0, 28.0), g::CLOSE, tr("Dismiss"), Act::NotesFrom(from.into())).detail = name.clone();
-    ui.p.icon(if open { g::UP } else { g::DOWN }, r.cut_right(24.0), 11.0, c.dim);
+    ui.p.icon(g::UP, r.cut_right(24.0), 11.0, c.dim);
     let w = (ui.p.measure(&name, 12.5, 600).ceil() + 2.0).min(r.w - 40.0);
     ui.text(&name, r.cut_left(w), 12.5, 600, c.dim);
     r.cut_left(7.0);
@@ -383,10 +387,11 @@ pub fn body(ui: &mut Ui) {
             for (from, notes) in &st.note_groups() {
                 let (head, count) = shown(st, from, notes.len());
                 if head {
-                    note_head(ui, a.cut_top(HEAD), from, notes, count > 1);
+                    note_head(ui, a.cut_top(HEAD), from, notes);
                 }
                 for n in &notes[..count] {
-                    note(ui, a.cut_top(h), n, head);
+                    let role = if head { Row::Member } else { Row::Group(from, notes.len()) };
+                    note(ui, a.cut_top(h), n, role);
                 }
             }
             ui.button(a.center(170.0, 28.0), None, tr("Clear everything"), Kind::Quiet, Act::NotesClear);
@@ -394,11 +399,28 @@ pub fn body(ui: &mut Ui) {
     }
 }
 
-/// One notification. `grouped`: under a heading that says who sent it.
-fn note(ui: &mut Ui, mut r: Rect, n: &smooth_platform::notify::Note, grouped: bool) {
+/// What a row of the list stands for.
+enum Row<'a> {
+    /// One of an open group, under a heading that says who sent it.
+    Member,
+    /// All that somebody sent, with the last one on show.
+    Group(&'a str, usize),
+}
+fn note(ui: &mut Ui, mut r: Rect, n: &smooth_platform::notify::Note, row: Row) {
     let (st, c) = (ui.st, ui.c);
     let hit = rect(r.x, r.y + 1.0, r.w, r.h - 2.0);
-    ui.spot(hit, &format!("{}: {}. {}", n.app, n.title, n.body), 12.0, Act::NoteOpen(n.id));
+    let (grouped, more) = match row {
+        Row::Member => (true, None),
+        Row::Group(from, count) => (false, (count > 1).then_some((from, count))),
+    };
+    let (go, away) = match more {
+        Some((from, _)) => (Act::NoteGroup(from.into()), Act::NotesFrom(from.into())),
+        None => (Act::NoteOpen(n.id), Act::NoteDismiss(n.id)),
+    };
+    let s = ui.spot(hit, &format!("{}: {}. {}", n.app, n.title, n.body), 12.0, go);
+    if more.is_some() {
+        s.detail = tr("Show all").into();
+    }
     r.cut_left(8.0);
     let face = r.cut_left(34.0).center(32.0, 32.0);
     if !grouped || n.face.is_some() {
@@ -408,9 +430,17 @@ fn note(ui: &mut Ui, mut r: Rect, n: &smooth_platform::notify::Note, grouped: bo
         ui.p.circle(face.x + 10.0, r.y + 16.0, 2.5, c.accent);
     }
     r.cut_left(10.0);
-    ui.icon_button(r.cut_right(30.0).center(28.0, 28.0), g::CLOSE, tr("Dismiss"), Act::NoteDismiss(n.id));
+    ui.icon_button(r.cut_right(30.0).center(28.0, 28.0), g::CLOSE, tr("Dismiss"), away);
     ui.right(&ago(st, n.at), rect(r.right() - 60.0, r.y + 8.0, 56.0, 16.0), 11.5, 400, c.faint);
     ui.text(&n.title, rect(r.x, r.y + 6.0, r.w - 64.0, 20.0), 13.0, 600, c.text);
+    if let Some((_, count)) = more {
+        let count = count.to_string();
+        let w = ui.p.measure(&count, 11.0, 600).ceil() + 12.0;
+        let chip = rect(r.right() - 4.0 - w, r.y + 32.0, w, 17.0);
+        ui.p.fill(chip, 8.5, c.track);
+        ui.center(&count, chip, 11.0, 600, c.text);
+        r.cut_right(w + 10.0);
+    }
     let body = if n.body.is_empty() { n.app.clone() } else { n.body.replace('\n', " ") };
     ui.p.text(&body, rect(r.x, r.y + 25.0, r.w, 32.0), smooth_compose::TextStyle { size: 12.0, weight: 400, align: Align::Left, color: c.dim, wrap: true });
 }

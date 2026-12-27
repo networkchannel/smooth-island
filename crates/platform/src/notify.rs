@@ -44,10 +44,10 @@ pub enum Access {
     /// Windows does not let us read them.
     Denied,
 }
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub enum Cmd {
     Look,
-    Remove(u32),
+    Remove(Vec<u32>),
     Clear,
 }
 
@@ -170,9 +170,11 @@ pub fn start(post: Post<Event>) -> Sender<Cmd> {
             }
             // Every notification there is costs several calls into another process, so ask first whether anything was written.
             match rx.recv_timeout(Duration::from_millis(1500)) {
-                Ok(Cmd::Remove(id)) => {
-                    let _ = l.RemoveNotification(id);
-                    gone.insert(id);
+                Ok(Cmd::Remove(ids)) => {
+                    for id in ids {
+                        let _ = l.RemoveNotification(id);
+                        gone.insert(id);
+                    }
                     forced = true;
                     looks.again();
                 }

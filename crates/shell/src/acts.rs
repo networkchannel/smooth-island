@@ -246,9 +246,11 @@ impl App {
             Act::NotesFrom(from) => {
                 let ids: Vec<u32> = self.st.note_groups().iter().filter(|g| g.0 == from).flat_map(|g| g.1.iter().map(|n| n.id)).collect();
                 self.st.note_open.remove(&from);
-                for id in ids {
-                    self.dismiss(id);
+                self.st.waiting.retain(|t| !ids.contains(&t.note.id));
+                if self.st.toast.as_ref().is_some_and(|t| ids.contains(&t.note.id)) {
+                    self.st.next_toast();
                 }
+                self.forget(ids);
             }
             Act::CopyCode => {
                 if let Some(c) = self.st.code.clone() {
@@ -541,20 +543,35 @@ impl App {
     }
     fn dismiss(&mut self, id: u32) {
         if id != 0 {
-            self.to.notes(notify::Cmd::Remove(id));
-            self.st.notes.retain(|n| n.id != id);
+            self.forget(vec![id]);
         }
         self.st.waiting.retain(|t| t.note.id != id || id == 0);
         if let Some(t) = self.st.toast.as_ref().filter(|t| t.note.id == id) {
             // In the pill it stands for the whole conversation, in the list only for itself.
             let also = if self.panel() == Some(&What::Home) { vec![] } else { t.also.clone() };
-            for id in also {
-                self.to.notes(notify::Cmd::Remove(id));
-                self.st.notes.retain(|n| n.id != id);
-            }
+            self.forget(also);
             self.st.next_toast();
         }
         self.dirty |= topic::NOTES;
+    }
+    /// Take them out of the list, here and in Windows.
+    fn forget(&mut self, ids: Vec<u32>) {
+        if !ids.is_empty() {
+            self.st.notes.retain(|n| !ids.contains(&n.id));
+            self.dirty |= topic::NOTES;
+            self.to.notes(notify::Cmd::Remove(ids));
+        }
+    }
+    /// What nobody needs any more goes by itself.
+    pub fn tidy_notes(&mut self) {
+        self.forget(self.st.stale_notes(util::now()));
+    }
+    /// The notifications of an app that is in front were seen there.
+    pub fn read_notes(&mut self, app: &str) {
+        if self.st.cfg.alerts.read_on_open && !app.is_empty() {
+            let ids = self.st.notes.iter().filter(|n| self.st.sender(n) == app).map(|n| n.id).collect();
+            self.forget(ids);
+        }
     }
     fn tray_icon(&mut self, i: usize, at: At, c: tray::Click) {
         // Keyboard users can have their pointer on an entirely different monitor.

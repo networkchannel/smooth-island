@@ -3,6 +3,16 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Smooth: what they will notice, in plain words.
 
+## 0.6.102
+
+### Better
+
+- Notifications no longer pile up. Repeated ones, old ones and too many from one app go by themselves, also from the list of Windows. What agents
+  such as Codex report is kept for three hours, a login code for half an hour, the rest for a day. *Settings* → *Notifications* has other times, and
+  *Always* keeps them all.
+- Opening an app clears its notifications. This can be switched off.
+- All notifications of an app are one row in the home panel, with the last one and their number. A click opens the group.
+
 ## 0.6.101
 
 ### Fixed

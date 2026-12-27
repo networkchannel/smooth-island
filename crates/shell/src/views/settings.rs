@@ -350,6 +350,12 @@ fn rows(l: &mut List, p: Page) {
             l.toggle(tr("Show in the pill"), "", cfg.alerts.in_pill, |c| c.alerts.in_pill ^= true);
             l.toggle(tr("Hide the banners of Windows"), tr("The pill shows the same. Calls and alarms stay, for their buttons"), cfg.alerts.hide_banners, |c| c.alerts.hide_banners ^= true);
             l.pick(tr("For how long"), "", picks!(cfg.alerts.seconds, alerts.seconds; tr("4 s") => 4, tr("6 s") => 6, tr("10 s") => 10, tr("20 s") => 20));
+            l.pick(
+                tr("Keep them for"),
+                tr("Repeated ones, old ones and too many from one app go by themselves"),
+                picks!(cfg.alerts.keep_hours, alerts.keep_hours; tr("1 hour") => 1, tr("8 hours") => 8, tr("24 h") => 24, tr("Always") => 0),
+            );
+            l.toggle(tr("Clear them when their app is opened"), tr("You have seen them there"), cfg.alerts.read_on_open, |c| c.alerts.read_on_open ^= true);
             l.toggle(tr("Offer login codes"), tr("A code from a message is one click from the clipboard"), cfg.alerts.codes, |c| c.alerts.codes ^= true);
             if cfg.alerts.codes {
                 l.toggle(tr("Copy codes by themselves"), tr("Ready to paste as soon as they arrive"), cfg.alerts.copy_codes, |c| c.alerts.copy_codes ^= true);
