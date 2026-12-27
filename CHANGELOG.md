@@ -3,6 +3,16 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Smooth: what they will notice, in plain words.
 
+## 0.6.104
+
+### New
+
+- Sparkle themes, ported natively from [Sparkle](https://github.com/lowserzeditexe-lab/Sparkle): choose 1 to 4 palettes (*Obsidian*, *Lapis*,
+  *Amethyst*, *Scarlet*) under *Settings* → *Appearance*, with a direct link to the Sparkle project beside the title.
+- Static or animated colour fades: choose uniform crossfade or an 8-direction wipe, with configurable duration from 0.5 s to 6.0 s.
+- Topographic contour lines rendered across panels, bar islands and the Dynamic Island, with continuous background motion, cursor distortion,
+  radial pointer glow and click ripples.
+
 ## 0.6.103
 
 ### New
