@@ -8,6 +8,7 @@ use smooth_core::i18n::{capital, plural, tr, weekday, weekday_short};
 use smooth_core::usage::{seats, Plan, Window};
 use smooth_core::{rect, Rect};
 use smooth_platform::media::{Button, Cmd, Player};
+use smooth_platform::stats::By;
 use smooth_platform::wins::Win;
 
 const PAD: f32 = 18.0;
@@ -27,7 +28,7 @@ pub fn size(st: &State, ctx: Ctx, w: &What) -> (f32, f32) {
             (cols * 236.0 + 20.0, (n.div_ceil(4) as f32 * 176.0 + 20.0 + keys).min(max))
         }
         What::Widget(i) => match i {
-            Island::Memory | Island::Cpu => (340.0, PAD * 2.0 + 30.0 + 92.0 + 34.0 + TOP as f32 * 38.0),
+            Island::Memory | Island::Cpu | Island::Gpu => (340.0, PAD * 2.0 + 30.0 + 92.0 + 34.0 + TOP as f32 * 38.0),
             Island::Network => (340.0, PAD * 2.0 + 30.0 + 150.0 + 66.0),
             Island::Disk => (330.0, PAD * 2.0 + 34.0 + st.stats.disks.len().max(1) as f32 * 72.0 + 40.0),
             Island::Ai => (404.0, (PAD * 2.0 + 34.0 + if plans(st).next().is_none() { 210.0 } else { plans_height(st) - 10.0 }).min(max).min(620.0)),
@@ -73,21 +74,22 @@ pub fn draw(ui: &mut Ui, w: &What) {
             let v = if s.mem_total > 0 { s.mem_used as f32 / s.mem_total as f32 } else { 0.0 };
             title(ui, &mut a, tr("Memory"), &format!("{} / {}", bytes(s.mem_used), bytes(s.mem_total)));
             big(ui, &mut a, v, tr("in use"));
-            top(ui, a, true);
+            top(ui, a, By::Memory);
         }
-        Island::Cpu => {
-            title(ui, &mut a, tr("Processor"), "");
+        Island::Cpu | Island::Gpu => {
+            let (name, v, past, by) = if i == Island::Cpu { (tr("Processor"), st.stats.cpu, &st.cpu, By::Cpu) } else { (tr("Graphics card"), st.stats.gpu.unwrap_or(0.0), &st.gpu, By::Gpu) };
+            title(ui, &mut a, name, "");
             let mut r = a.cut_top(80.0);
             a.cut_top(12.0);
             ui.card(r);
             r = r.inset(14.0, 12.0);
-            ui.text(&percent(st.stats.cpu), r.cut_left(86.0), 26.0, 600, c.text);
-            let mut h: Vec<f32> = st.cpu.iter().copied().collect();
+            ui.text(&percent(v), r.cut_left(86.0), 26.0, 600, c.text);
+            let mut h: Vec<f32> = past.iter().copied().collect();
             while h.len() < 60 {
                 h.insert(0, 0.0);
             }
-            ui.p.chart(r, &h, 2.0, load_color(&c, st.stats.cpu), true);
-            top(ui, a, false);
+            ui.p.chart(r, &h, 2.0, load_color(&c, v), true);
+            top(ui, a, by);
         }
         Island::Network => {
             title(ui, &mut a, tr("Network"), if st.net.name.is_empty() { tr("Not connected") } else { &st.net.name });
@@ -185,15 +187,24 @@ fn share(v: f32) -> String {
         s
     }
 }
-fn top(ui: &mut Ui, mut a: Rect, memory: bool) {
+fn top(ui: &mut Ui, mut a: Rect, by: By) {
     let (st, c) = (ui.st, ui.c);
-    ui.text(if memory { tr("Takes the most memory") } else { tr("Works the hardest") }, a.cut_top(28.0), 12.5, 600, c.dim);
+    let what = match by {
+        By::Memory => tr("Takes the most memory"),
+        By::Cpu => tr("Works the hardest"),
+        By::Gpu => tr("Uses the graphics card the most"),
+    };
+    ui.text(what, a.cut_top(28.0), 12.5, 600, c.dim);
     a.cut_top(6.0);
     for p in st.top.iter().take(TOP) {
         let mut r = a.cut_top(38.0);
         ui.picture(&IconRef::App(p.exe.clone()), r.cut_left(26.0).center(24.0, 24.0));
         r.cut_left(10.0);
-        ui.right(&if memory { bytes(p.memory) } else { share(p.cpu) }, r.cut_right(74.0), 12.5, 600, c.text);
+        ui.right(&match by {
+                By::Memory => bytes(p.memory),
+                By::Cpu => share(p.cpu),
+                By::Gpu => share(p.gpu),
+            }, r.cut_right(74.0), 12.5, 600, c.text);
         ui.text(&st.app_name(&p.exe), r, 13.0, 400, c.text);
     }
 }
@@ -307,7 +318,7 @@ fn plan(ui: &mut Ui, r: Rect, p: &Plan) {
     let mut h = q.cut_top(HEAD).inset(0.0, 1.0);
     h.h = 22.0;
     // The program of that service lends its icon, if it is here.
-    let app = st.apps.iter().find(|a| a.name.eq_ignore_ascii_case(&p.maker)).or_else(|| st.apps.iter().find(|a| a.name.starts_with(&p.maker)));
+    let app = st.maker_app(&p.maker);
     let icon = h.cut_left(22.0);
     match app {
         Some(a) => ui.picture(&IconRef::App(a.id.clone()), icon),

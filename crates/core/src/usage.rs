@@ -146,6 +146,57 @@ fn moment(v: &Value) -> Option<i64> {
     Some(t)
 }
 
+/// What Claude Code answers to `/usage`, one limit a line:
+/// `Current session: 36% used · resets Dec 26, 10:10pm (Europe/Paris)`.
+/// `away`: how far the clock on the wall is ahead of UTC, in seconds.
+pub fn claude_text(text: &str, now: i64, away: i64) -> Option<Plan> {
+    let mut windows: Vec<Window> = vec![];
+    for line in text.lines() {
+        let Some((name, rest)) = line.split_once(':') else { continue };
+        let Some((used, after)) = rest.split_once("% used") else { continue };
+        let Some(used) = used.trim().parse::<f32>().ok().filter(|u| u.is_finite()) else { continue };
+        let name = name.trim();
+        let what = name.split_once('(').map_or("", |n| n.1.trim_end_matches(')').trim());
+        let (label, length) = match name.to_lowercase() {
+            n if n.starts_with("current session") => (String::new(), 5 * 3600),
+            n if n.starts_with("current week") => (if what == "all models" { String::new() } else { what.to_string() }, 7 * DAY),
+            _ => continue,
+        };
+        let resets_at = after.split_once("resets").and_then(|r| written(r.1, now + away)).map_or(0, |t| t - away);
+        windows.push(Window { label, used: used.clamp(0.0, 100.0), resets_at, length });
+    }
+    (!windows.is_empty()).then(|| Plan { id: "claude".into(), name: "Claude".into(), maker: "Claude".into(), windows, seen: now, spare: 0 })
+}
+/// The next `Dec 26, 10:10pm` or `10pm` after `now`, both on the clock on the wall.
+fn written(s: &str, now: i64) -> Option<i64> {
+    const MONTHS: [&str; 12] = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
+    let s = s.split('(').next()?.to_lowercase();
+    let (mut month, mut day, mut time) = (None, None, None);
+    for w in s.split(|c: char| c.is_whitespace() || c == ',').filter(|w| !w.is_empty()) {
+        if let Some(m) = w.get(..3).and_then(|w| MONTHS.iter().position(|m| *m == w)) {
+            month = Some(m as u8 + 1);
+        } else if let Some(d) = w.parse::<u8>().ok().filter(|d| (1..=31).contains(d)) {
+            day = Some(d);
+        } else {
+            let half = [("am", 0), ("pm", 12)].into_iter().find_map(|(e, h)| Some((w.strip_suffix(e)?, h)));
+            let (h, m) = half.map_or(w, |x| x.0).split_once(':').unwrap_or((half.map_or("", |x| x.0), "0"));
+            if let (Ok(h), Ok(m)) = (h.parse::<i64>(), m.parse::<i64>()) {
+                let h = half.map_or(h, |x| h % 12 + x.1);
+                time = Some(h * 60 + m).filter(|t| (0..1440).contains(t));
+            }
+        }
+    }
+    let (time, today) = (time?, Date::of(now));
+    match month.zip(day) {
+        Some((m, d)) => {
+            let t = Date::new(today.y, m, d).at(time);
+            // Early January, seen from December.
+            Some(if t < now - 180 * DAY { Date::new(today.y + 1, m, d).at(time) } else { t })
+        }
+        None => Some(today.at(time)).map(|t| if t < now { t + DAY } else { t }),
+    }
+}
+
 /// What Claude Code passes to a status line command on stdin.
 pub fn claude(json: &str, seen: i64) -> Option<Plan> {
     let v: Value = serde_json::from_str(json).ok()?;
@@ -368,6 +419,26 @@ mod tests {
     use super::*;
     fn win(used: f32, resets_at: i64, length: i64) -> Window {
         Window { label: String::new(), used, resets_at, length }
+    }
+    #[test]
+    fn reads_what_claude_says() {
+        let now = Date::new(2026, 12, 30).at(21 * 60);
+        let p = claude_text(
+            "You are currently using your subscription\n\nCurrent session: 36% used · 4h 50m of 5h · resets Dec 30, 10:10pm (Europe/Paris)\nCurrent week (all models): 7% used · day 4 of 7 · resets Jan 2, 2pm (Europe/Paris)\nCurrent week (Sonnet only): 0% used\nSpend limit: 4% used\n\nWhat's contributing: 12% of it",
+            now,
+            3600,
+        )
+        .unwrap();
+        assert_eq!(p.windows.iter().map(|w| (w.label.as_str(), w.used)).collect::<Vec<_>>(), [("", 36.0), ("", 7.0), ("Sonnet only", 0.0)]);
+        assert_eq!(p.windows[0].resets_at, now + 600);
+        assert_eq!(p.windows[1].resets_at, Date::new(2027, 1, 2).at(13 * 60));
+        assert_eq!(p.windows[2].resets_at, 0);
+        let local = |s| written(s, now);
+        assert_eq!(local(" 12am (UTC)"), Some(Date::new(2026, 12, 31).at(0)));
+        assert_eq!(local(" Dec 31 at 12:30pm"), Some(Date::new(2026, 12, 31).at(750)));
+        assert_eq!(local(" 9:30pm"), Some(Date::new(2026, 12, 30).at(21 * 60 + 30)));
+        assert_eq!(local(" soon"), None);
+        assert_eq!(claude_text("Not logged in · Please run /login", now, 0), None);
     }
     #[test]
     fn reads_claude() {

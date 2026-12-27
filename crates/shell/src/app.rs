@@ -130,7 +130,7 @@ pub struct Services {
     pub net: Sender<net::Cmd>,
     pub notes: Sender<notify::Cmd>,
     pub light: Sender<power::Cmd>,
-    pub stats: Sender<Option<bool>>,
+    pub stats: Sender<Option<smooth_platform::stats::By>>,
     pub clips: Sender<()>,
     pub loader: Loader,
     pub behind: Sender<(u64, crate::jobs::Peeks)>,
@@ -197,6 +197,8 @@ pub struct App {
     // The world outside.
     /// Screens covered by something that is full screen, and those where a window reaches the bar.
     pub covered: Vec<isize>,
+    /// Windows hide all of the desktop.
+    unseen: bool,
     reached: Vec<isize>,
     /// The screen where the pointer called the bar back.
     pub revealed: Option<isize>,
@@ -232,6 +234,8 @@ pub struct App {
     /// The pins the order of the apps was made for.
     pins_were: Vec<String>,
     live_wall: Option<crate::live_wall::LiveWall>,
+    /// The wallpaper as large as the desktop, while it moves.
+    whole: Option<Rc<smooth_platform::image::Pixels>>,
     quit: bool,
 }
 
@@ -310,6 +314,7 @@ impl App {
             active: false,
             tray_menu: None,
             covered: vec![],
+            unseen: false,
             reached: vec![],
             revealed: None,
             edge_since: None,
@@ -333,6 +338,7 @@ impl App {
             memory: store::load(&crate::update::memory_file()),
             pins_were: vec![],
             live_wall: None,
+            whole: None,
             quit: false,
         };
         a.tidy();
@@ -486,7 +492,7 @@ impl App {
             Some(What::Widget(i)) => Some(*i),
             _ => None,
         };
-        let measured = |i: &Island| matches!(i, Island::Memory | Island::Cpu | Island::Disk | Island::Network);
+        let measured = |i: &Island| matches!(i, Island::Memory | Island::Cpu | Island::Gpu | Island::Disk | Island::Network | Island::System);
         let stats = widget.is_some_and(|i| measured(&i)) || bar && self.st.cfg.bar.order.iter().any(measured);
         if stats && !self.waiting(Tick::Stats) {
             // Real numbers as soon as possible: the processor's load needs two looks.
@@ -549,6 +555,7 @@ impl App {
             Tick::Minute => {
                 self.st.now = util::local_now();
                 self.dirty |= topic::CLOCK | topic::AGENDA;
+                self.desktop_clock();
                 self.power();
                 self.screen_time();
                 self.after(Tick::Minute, (60 - self.st.now.rem_euclid(60)) as u64 * 1000 + 20);
@@ -565,8 +572,9 @@ impl App {
             }
             Tick::Stats => {
                 let top = match self.shown.panel.as_ref().map(|p| &p.what) {
-                    Some(What::Widget(Island::Memory)) => Some(true),
-                    Some(What::Widget(Island::Cpu)) => Some(false),
+                    Some(What::Widget(Island::Memory)) => Some(smooth_platform::stats::By::Memory),
+                    Some(What::Widget(Island::Cpu)) => Some(smooth_platform::stats::By::Cpu),
+                    Some(What::Widget(Island::Gpu)) => Some(smooth_platform::stats::By::Gpu),
                     _ => None,
                 };
                 let _ = self.to.stats.send(top);
@@ -789,6 +797,10 @@ impl App {
                 if !self.screens.iter().any(|s| s.input == h) {
                     return;
                 }
+                // Gone for a moment and back already, which no click does.
+                if !on && wins::foreground() == h {
+                    return;
+                }
                 self.active = on;
                 if self.tray_menu.is_some() {
                     self.tray_foreground(false);
@@ -834,7 +846,7 @@ impl App {
                 self.screen_time();
                 self.visible = on;
                 if let Some(lw) = &mut self.live_wall {
-                    lw.set_paused(!on || !self.covered.is_empty());
+                    lw.set_paused(!on || self.unseen);
                 }
                 self.dirty |= topic::CLOCK;
             }
@@ -979,7 +991,7 @@ impl App {
                     }
                     None => st.cover = None,
                 }
-                if t.as_ref().is_some_and(|t| t.playing && !t.title.is_empty() && st.track.as_ref().is_none_or(|was| was.title != t.title)) {
+                if t.as_ref().is_some_and(|t| st.cfg.bar.island_songs && t.playing && !t.title.is_empty() && st.track.as_ref().is_none_or(|was| was.title != t.title)) {
                     st.track_until = Some(Instant::now() + Duration::from_millis(2800));
                 }
                 st.track = t;
@@ -1047,6 +1059,10 @@ impl App {
                 st.traffic.push_back((s.down as f32, s.up as f32));
                 while st.cpu.len() > 60 {
                     st.cpu.pop_front();
+                }
+                st.gpu.push_back(s.gpu.unwrap_or(0.0));
+                while st.gpu.len() > 60 {
+                    st.gpu.pop_front();
                 }
                 while st.traffic.len() > 60 {
                     st.traffic.pop_front();
@@ -1184,7 +1200,11 @@ impl App {
                     self.agents(now);
                 }
             }
-            Msg::Wallpaper(small, accent, blurred) => {
+            Msg::Wallpaper(small, accent, blurred, whole) => {
+                // The same picture again must not start the movement anew.
+                if whole.is_none() || self.whole.as_deref() != whole.as_ref() {
+                    self.whole = whole.map(Rc::new);
+                }
                 st.wallpaper = Some(Bitmap::new(small.w, small.h, small.bgra));
                 self.walls = blurred.into_iter().map(|(id, p)| (id, Bitmap::new(p.w, p.h, p.bgra))).collect();
                 let accent = accent.unwrap_or(smooth_core::color::rgb(0x7aa2f7));
@@ -1243,14 +1263,20 @@ impl App {
                 Animations::Auto => !sys.animations,
             },
         };
-        self.st.pal = Palette::new(dark, accent, cfg.look.tint);
+        self.st.pal = Palette::new(dark, accent, smooth_compose::glass::tint(cfg.look.tint, cfg.look.glass == Glass::Liquid));
     }
     /// Without transparency in Windows there is nothing to blur.
     fn solid(&self) -> bool {
-        !self.st.look.transparency || self.st.cfg.look.glass == Glass::Solid
+        // The wallpaper does without: liquid glass was asked for here, so it does not go by Windows.
+        self.st.cfg.look.glass == Glass::Solid || !self.st.look.transparency && self.st.cfg.look.glass != Glass::Liquid
     }
     fn wallpaper_glass(&self) -> bool {
-        self.st.cfg.look.glass == Glass::Wallpaper || (self.st.cfg.look.glass == Glass::Live && !util::win11())
+        match self.st.cfg.look.glass {
+            Glass::Wallpaper => true,
+            Glass::Live => !util::win11(),
+            Glass::Liquid => !util::win11() || !self.st.look.transparency,
+            Glass::Solid => false,
+        }
     }
     pub fn restyle(&mut self) {
         let solid = self.solid();
@@ -1262,24 +1288,49 @@ impl App {
         self.sync_live_wall();
         self.dirty = topic::ALL;
     }
+    fn moving(&self) -> bool {
+        self.st.cfg.look.animated_wallpaper && !self.run.hands_off
+    }
     fn sync_live_wall(&mut self) {
-        let want = self.st.cfg.look.animated_wallpaper && !self.run.hands_off;
-        if !want {
+        let Some(picture) = self.whole.clone().filter(|_| self.moving()) else {
             self.live_wall = None;
             return;
-        }
-        if let Some(wall) = self.st.wallpaper.as_ref() {
-            let mut lw = crate::live_wall::LiveWall::new(&self.gfx, wall, self.st.pal.accent);
-            if let Some(l) = &mut lw {
-                l.set_paused(!self.visible || !self.covered.is_empty());
+        };
+        if !self.live_wall.as_ref().is_some_and(|l| l.is(&picture)) {
+            self.live_wall = None;
+            let front = wins::foreground();
+            self.live_wall = crate::live_wall::LiveWall::new(&self.gfx, &picture);
+            // A new wallpaper is no reason to take the keyboard from an open panel.
+            if self.shown.panel.is_some() && !self.soft && self.screens.iter().any(|s| s.input == front) && wins::foreground() != front {
+                win::focus(front);
             }
-            self.live_wall = lw;
         }
+        if let Some(l) = &mut self.live_wall {
+            l.set_paused(!self.visible || self.unseen);
+        }
+        self.desktop_clock();
+    }
+    fn desktop_clock(&mut self) {
+        let Some(l) = &mut self.live_wall else { return };
+        let (x, y, ..) = crate::live_wall::area();
+        let day = smooth_core::i18n::long_date(smooth_core::date::Date::of(self.st.now));
+        let face = self.screens.first().filter(|_| self.st.cfg.look.desktop_clock).map(|s| crate::live_wall::Face {
+            day: smooth_core::i18n::capital(&day),
+            time: self.st.clock(smooth_core::date::minutes(self.st.now)),
+            at: ((s.m.x - x) as f32 + s.m.w as f32 / 2.0, (s.m.y - y) as f32),
+            scale: s.scale,
+        });
+        l.clock(&self.gfx, face);
     }
     pub fn wallpaper(&self) {
         let v = if self.wallpaper_glass() { self.screens.iter().map(|s| (s.m.id, s.m.x, s.m.y, s.m.w, s.m.h)).collect() } else { vec![] };
         let main = self.screens.first().map_or((0, 0), |s| (s.m.x + s.m.w / 2, s.m.y + s.m.h / 2));
-        jobs::wallpaper(&self.link, main, v);
+        // Liquid glass shows shapes, or nobody would see it bend them.
+        jobs::wallpaper(&self.link, main, v, if self.st.cfg.look.glass == Glass::Liquid { 4 } else { 9 }, self.moving().then(|| {
+            // A little sharper than the screen, because the movement comes a little closer.
+            let (_, _, w, h) = crate::live_wall::area();
+            ((w as f32 * 1.1).min(4096.0) as u32, (h as f32 * 1.1 * (4096.0 / (w as f32 * 1.1)).min(1.0)) as u32)
+        }));
     }
 
     fn monitors(&self) -> Vec<util::Monitor> {
@@ -1551,9 +1602,11 @@ impl App {
             }
         }
         self.covered = covered;
+        // Nobody sees the desktop when every screen has a window all over it.
+        self.unseen = !self.screens.is_empty() && self.screens.iter().all(|s| self.covered.contains(&s.m.id) || self.st.wins.iter().any(|w| !w.minimized && w.monitor == s.m.id && wins::zoomed(w.hwnd)));
         self.adapt_islands();
         if let Some(lw) = &mut self.live_wall {
-            lw.set_paused(!self.visible || !self.covered.is_empty());
+            lw.set_paused(!self.visible || self.unseen);
         }
         self.aside();
         if !self.game && (self.revealed.is_some() || self.shown.panel.is_some() || self.shown.menu.is_some()) {
@@ -1622,7 +1675,8 @@ impl App {
             let next = match room {
                 Some(strip) => {
                     let fits = |mode: IslandMode| {
-                        let (w, h) = s.pill_room(&self.st, mode);
+                        // At its narrowest: what is left of the room it fills afterwards.
+                        let (w, h) = s.pill_room(&self.st, mode, Some(0.0));
                         // It takes more room to grow than to stay, or it would flicker at the limit.
                         let air = if current.is_some_and(|c| c <= mode) { 4.0 } else { 10.0 } * s.scale;
                         strip.fits(w + air * 2.0, h + 2.0 * s.scale)
@@ -1639,8 +1693,22 @@ impl App {
                     }
                 }
             };
+            let (wide, tone) = room.as_ref().map_or((None, None), |strip| {
+                let h = s.pill_room(&self.st, next, Some(0.0)).1 + 2.0 * s.scale;
+                (strip.room(h).map(|w| w / s.scale - 16.0), strip.color.filter(|_| self.st.cfg.bar.island_tone).and_then(island_tone))
+            });
             let context = self.st.islands.entry(id).or_default();
             let before = context.mode;
+            // Small differences are not worth a movement.
+            if context.room.is_some() != wide.is_some() || context.room.zip(wide).is_some_and(|(a, b)| (a - b).abs() >= 8.0) {
+                context.room = wide;
+                self.dirty |= topic::PILL;
+            }
+            let far = |a: Color, b: Color| (a.r - b.r).abs().max((a.g - b.g).abs()).max((a.b - b.b).abs()) > 0.02;
+            if context.tone.is_some() != tone.is_some() || context.tone.zip(tone).is_some_and(|(a, b)| far(a, b)) {
+                context.tone = tone;
+                self.dirty |= topic::PILL;
+            }
             if let Some(t) = context.adapt(next, now) {
                 recheck = Some(recheck.map_or(t, |old: Instant| old.min(t)));
             }
@@ -1933,7 +2001,7 @@ impl App {
                 self.st.screen_day = 0;
                 self.screen_time();
             }
-            What::Widget(Island::Memory | Island::Cpu | Island::Disk | Island::Network) => {
+            What::Widget(Island::Memory | Island::Cpu | Island::Gpu | Island::Disk | Island::Network) => {
                 self.st.top.clear();
                 self.later(Tick::Stats, 0);
             }
@@ -2007,9 +2075,8 @@ impl App {
 
     fn notes(&mut self, e: notify::Event) {
         match e {
-            notify::Event::Denied => self.st.notes_denied = true,
+            notify::Event::Access(a) => self.st.notes_access = a,
             notify::Event::All(v, new) => {
-                self.st.notes_denied = false;
                 self.st.notes = v;
                 // Pictures of people go when their messages do.
                 let notes = &self.st.notes;
@@ -2044,7 +2111,8 @@ impl App {
             if let Some(d) = smooth_core::codes::find(&format!("{}\n{}", n.title, n.body)) {
                 let from = if n.title.is_empty() { n.app.clone() } else { n.title.clone() };
                 self.keep(StashKind::Code { code: d.clone(), from: from.clone() });
-                self.st.code = Some(Code { digits: d, from, copied: false, until: Instant::now() + CODE });
+                let copied = self.st.cfg.alerts.copy_codes && self.copy(&d);
+                self.st.code = Some(Code { digits: d, from, copied, until: Instant::now() + if copied { secs } else { CODE } });
                 self.dirty |= topic::PILL;
                 return;
             }
@@ -2296,6 +2364,10 @@ impl App {
         }
         self.unsaved.config = true;
         self.after(Tick::Save, 400);
+        if was.look.animated_wallpaper != now.look.animated_wallpaper {
+            // Large pictures are only kept for the one that moves.
+            self.wallpaper();
+        }
         if was.look != now.look || was.general.language != now.general.language {
             if was.look.font != now.look.font {
                 self.gfx.shared.set_family(&now.look.font);
@@ -2443,4 +2515,12 @@ pub fn start(run: Run) -> Result<()> {
     unsafe { windows::Win32::System::Ole::OleInitialize(None)? };
     App::new(run)?.main_loop();
     Ok(())
+}
+
+/// Black vanishes in a dark window. There the island is a little lighter than what is around it,
+/// and of the same hue.
+fn island_tone(c: [u8; 3]) -> Option<Color> {
+    let [r, g, b] = c.map(|v| v as f32 / 255.0);
+    let light = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    (light < 0.17).then(|| Color { r, g, b, a: 1.0 }.mix(Color::WHITE, 0.065))
 }

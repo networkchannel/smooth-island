@@ -289,9 +289,17 @@ impl Caret {
     }
 }
 
-/// How far the pointer reaches: icons near it grow. One per bar.
+/// How much of its growth an icon gets with the pointer `far` away, for a wave that ends at `reach`:
+/// all of it under the pointer, and less and less towards both sides.
+pub fn near(far: f32, reach: f32) -> f32 {
+    let n = (1.0 - far.abs() / reach).max(0.0);
+    n * n * (3.0 - 2.0 * n)
+}
+
+/// The wave that runs through a row of icons with the pointer. The compositor works out every icon
+/// from where the pointer is, so a move of it costs one animation however many icons there are.
 pub struct Lens {
-    pub props: CompositionPropertySet,
+    props: CompositionPropertySet,
 }
 impl Lens {
     pub fn new(gfx: &Gfx) -> Result<Lens> {
@@ -300,31 +308,45 @@ impl Lens {
         props.InsertScalar(h!("k"), 0.0)?;
         Ok(Lens { props })
     }
-    /// Let a visual centred at `x` (in the lens' coordinates) grow up to `max` times.
+    /// Let a visual (its place in the lens' coordinates) grow up to `max` times. The same as `near`.
     pub fn attach(&self, v: &Visual, reach: f32, max: f32) -> Result<()> {
         let c = v.Compositor()?;
         let near = "Max(0, 1 - Abs(this.Target.Offset.X + this.Target.Size.X / 2 - l.x) / r)";
-        let e = c.CreateExpressionAnimationWithExpression(&HSTRING::from(format!("Vector3(1 + l.k * m * {near} * {near} * (3 - 2 * {near}), 1 + l.k * m * {near} * {near} * (3 - 2 * {near}), 1)")))?;
+        let size = format!("1 + l.k * m * {near} * {near} * (3 - 2 * {near})");
+        let e = c.CreateExpressionAnimationWithExpression(&HSTRING::from(format!("Vector3({size}, {size}, 1)")))?;
         e.SetReferenceParameter(h!("l"), &self.props)?;
         e.SetScalarParameter(h!("r"), reach)?;
         e.SetScalarParameter(h!("m"), max - 1.0)?;
         v.StartAnimation(h!("Scale"), &e)
     }
+    pub fn detach(v: &Visual) -> Result<()> {
+        v.StopAnimation(h!("Scale"))?;
+        v.SetScale(Vector3 { X: 1.0, Y: 1.0, Z: 1.0 })
+    }
+    /// Set, never animated: a spring would trail behind the pointer all the way.
     pub fn follow(&self, x: f32) -> Result<()> {
         self.props.InsertScalar(h!("x"), x)
     }
-    /// 1 while the pointer is over the bar, 0 otherwise.
-    pub fn strength(&self, k: f32, time: Duration) -> Result<()> {
-        let c = self.props.Compositor()?;
-        let a = c.CreateScalarKeyFrameAnimation()?;
-        a.InsertKeyFrame(1.0, k)?;
-        a.SetDuration(span(time.max(Duration::from_millis(1))))?;
-        self.props.StartAnimation(h!("k"), &a)
+    /// 1 while the pointer is over the icons, 0 otherwise.
+    pub fn strength(&self, k: f32, on: Option<Spring>) -> Result<()> {
+        go(&self.props, h!("k"), None, k, on, Duration::ZERO)
     }
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_dock_wave_falls_off_evenly_around_the_pointer() {
+        use super::near;
+        let at = |slots: f32| near(slots, 2.5);
+        assert_eq!(at(0.0), 1.0);
+        assert!(at(1.0) < 0.7 && at(1.0) > 0.5);
+        assert!(at(2.0) < 0.15 && at(2.0) > 0.0);
+        assert_eq!(at(2.5), 0.0);
+        // Between two icons both are the same, and moving never makes one jump.
+        assert_eq!(at(-0.5), at(0.5));
+        assert!((0..300).all(|i| (at(i as f32 / 100.0) - at((i + 1) as f32 / 100.0)).abs() < 0.01));
+    }
     #[test]
     fn quiet_wave_skips_fractional_updates_but_returns_to_zero() {
         use super::level_changed;

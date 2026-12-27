@@ -175,12 +175,14 @@ pub fn island_name(i: Island) -> &'static str {
         Island::Apps => tr("Apps"),
         Island::Memory => tr("Memory"),
         Island::Cpu => tr("Processor"),
+        Island::Gpu => tr("Graphics card"),
         Island::Disk => tr("Disks"),
         Island::Network => tr("Network"),
         Island::Ai => tr("AI limits"),
         Island::Github => "GitHub",
         Island::ScreenTime => tr("Screen time"),
         Island::Wallpaper => tr("Wallpaper"),
+        Island::System => tr("System"),
     }
 }
 
@@ -208,7 +210,7 @@ fn rows(l: &mut List, p: Page) {
             l.pick(
                 tr("Background"),
                 tr("Live blurs what is behind; wallpaper costs less"),
-                picks!(cfg.look.glass, look.glass; tr("Live") => Glass::Live, tr("Wallpaper") => Glass::Wallpaper, tr("Solid") => Glass::Solid),
+                picks!(cfg.look.glass, look.glass; tr("Liquid") => Glass::Liquid, tr("Live") => Glass::Live, tr("Wallpaper") => Glass::Wallpaper, tr("Solid") => Glass::Solid),
             );
             if let Some(q) = l.row(tr("Tint"), tr("How strongly the glass is coloured"), 230.0) {
                 let r = rect(q.right() - 220.0, q.cy() - 15.0, 220.0, 30.0);
@@ -226,7 +228,10 @@ fn rows(l: &mut List, p: Page) {
             l.pick(tr("Speed"), "", picks!(cfg.look.speed, look.speed; tr("Relaxed") => MotionSpeed::Relaxed, tr("Normal") => MotionSpeed::Normal, tr("Snappy") => MotionSpeed::Snappy));
             l.toggle(tr("Scroll long titles"), "", cfg.look.marquee, |c| c.look.marquee ^= true);
             l.toggle(tr("Colour from the album cover"), "", cfg.look.album_colour, |c| c.look.album_colour ^= true);
-            l.toggle(tr("Animated wallpaper"), tr("Subtle GPU motion and Liquid Glass orbs behind desktop icons"), cfg.look.animated_wallpaper, |c| c.look.animated_wallpaper ^= true);
+            l.toggle(tr("Animated wallpaper"), tr("It flows slowly behind the icons, and rests while windows cover it"), cfg.look.animated_wallpaper, |c| c.look.animated_wallpaper ^= true);
+            if cfg.look.animated_wallpaper {
+                l.toggle(tr("Clock on the desktop"), "", cfg.look.desktop_clock, |c| c.look.desktop_clock ^= true);
+            }
             if cfg.look.animations == Animations::Auto && !st.look.animations {
                 l.note(tr("Animation effects are switched off in Windows, so everything appears at once here too."));
             }
@@ -235,8 +240,18 @@ fn rows(l: &mut List, p: Page) {
             l.section(tr("Position"));
             l.pick(tr("Place on the screen"), "", picks!(cfg.bar.edge, bar.edge; tr("Bottom") => Edge::Bottom, tr("Top") => Edge::Top));
             l.toggle(tr("Dynamic Island"), tr("Floating capsule at the top center under the camera"), cfg.bar.dynamic_island, |c| c.bar.dynamic_island ^= true);
+            if cfg.bar.dynamic_island {
+                l.pick(tr("Bar size"), "", picks!(cfg.bar.size, bar.size; tr("Small") => Amount::Small, tr("Normal") => Amount::Normal, tr("Large") => Amount::Large));
+                l.pick(tr("Island size"), "", picks!(cfg.bar.island_size, bar.island_size; tr("Small") => Amount::Small, tr("Normal") => Amount::Normal, tr("Large") => Amount::Large));
+                l.toggle(tr("Introduce new songs"), tr("The island opens for a moment with title and artist"), cfg.bar.island_songs, |c| c.bar.island_songs ^= true);
+                l.toggle(tr("Claude Code and Codex limits"), tr("The island shows them next to the music or the time"), cfg.bar.island_quota, |c| c.bar.island_quota ^= true);
+                l.toggle(tr("Show only what matters"), tr("Hides a full battery, and disks that have room"), cfg.bar.tidy, |c| c.bar.tidy ^= true);
+            }
             if cfg.bar.dynamic_island && cfg.bar.edge == Edge::Bottom {
                 l.toggle(tr("Adapt to the active window"), tr("Rest the pointer at the top center to expand over tabs"), cfg.bar.adaptive_island, |c| c.bar.adaptive_island ^= true);
+                if cfg.bar.adaptive_island {
+                    l.toggle(tr("Match the colour of the island"), tr("A shade of the dark window behind it, so that it stays visible"), cfg.bar.island_tone, |c| c.bar.island_tone ^= true);
+                }
             }
             l.toggle(tr("On every screen"), "", cfg.bar.all_screens, |c| c.bar.all_screens ^= true);
             if cfg.bar.all_screens {
@@ -278,6 +293,9 @@ fn rows(l: &mut List, p: Page) {
                 l.ui.right(&format!("{} px", size as u32), rect(q.right() - 58.0, q.y, 58.0, q.h), 12.5, 400, color);
             }
             l.toggle(tr("Magnify icons"), "", cfg.bar.magnify, |c| c.bar.magnify ^= true);
+            if cfg.bar.magnify && cfg.bar.dynamic_island {
+                l.pick(tr("How much they grow"), "", picks!(cfg.bar.magnify_by, bar.magnify_by; tr("Subtle") => Amount::Small, tr("Normal") => Amount::Normal, tr("Strong") => Amount::Large));
+            }
             l.toggle(tr("Show names while pointing"), "", cfg.bar.labels, |c| c.bar.labels ^= true);
             for id in &cfg.bar.hidden_apps {
                 let k = id.clone();
@@ -315,6 +333,9 @@ fn rows(l: &mut List, p: Page) {
             l.toggle(tr("Show in the pill"), "", cfg.alerts.in_pill, |c| c.alerts.in_pill ^= true);
             l.pick(tr("For how long"), "", picks!(cfg.alerts.seconds, alerts.seconds; "4 s" => 4, "6 s" => 6, "10 s" => 10, "20 s" => 20));
             l.toggle(tr("Offer login codes"), tr("A code from a message is one click from the clipboard"), cfg.alerts.codes, |c| c.alerts.codes ^= true);
+            if cfg.alerts.codes {
+                l.toggle(tr("Copy codes by themselves"), tr("Ready to paste as soon as they arrive"), cfg.alerts.copy_codes, |c| c.alerts.copy_codes ^= true);
+            }
             l.toggle(tr("Screenshots"), tr("They wait in the pill for a moment, to be dragged where you need them"), cfg.alerts.shots, |c| c.alerts.shots ^= true);
             l.section("T3 Code");
             l.pick(
@@ -327,8 +348,9 @@ fn rows(l: &mut List, p: Page) {
                 let k = id.clone();
                 l.button(&st.app_name(id), tr("Muted"), tr("Unmute"), Act::Set(Rc::new(move |c| c.alerts.muted.retain(|x| *x != k))));
             }
-            if st.notes_denied {
-                l.button(tr("Windows is not sharing notifications"), tr("Allow access in Windows settings"), tr("Open settings"), Act::Url("ms-settings:privacy-notifications".into()));
+            if st.notes_access != smooth_platform::notify::Access::Open {
+                let (what, how, to) = super::home::blocked(st.notes_access);
+                l.button(what, how, tr("Open settings"), Act::Url(to.into()));
             }
             l.button(tr("Windows shows its own banners too"), tr("You can switch them off there"), tr("Open settings"), Act::Url("ms-settings:notifications".into()));
         }
@@ -375,7 +397,11 @@ fn rows(l: &mut List, p: Page) {
                     l.row("T3 Code", tr("Not on this PC. It knows the limits of all accounts you use in it"), 0.0);
                 }
             }
-            if st.claude_ready {
+            if st.found.claude == Some(false) && !st.accounts.iter().any(|p| p.id == "claude") {
+                l.button("Claude Code", tr("Sign in to its command line once; the app keeps its own sign-in to itself"), tr("Sign in"), Act::ClaudeSignIn);
+            } else if st.found.claude.is_some() || !cfg.ai.claude {
+                l.toggle("Claude Code", tr("Asks the Claude Code on this PC, which costs nothing"), cfg.ai.claude, |c| c.ai.claude ^= true);
+            } else if st.claude_ready {
                 l.row("Claude Code", tr("Connected: limits update while you use it"), 0.0);
             } else {
                 l.button("Claude Code", tr("Reads your limits from its status line, never your account"), tr("Connect"), Act::ClaudeSetup);

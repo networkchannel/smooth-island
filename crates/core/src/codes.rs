@@ -26,6 +26,34 @@ const HINTS: &[&str] = &[
     "codice",
     "bestätigung",
     "bestatigung",
+    "vérification",
+    "usage unique",
+    "mot de passe temporaire",
+    "connexion",
+    "authentification",
+    "sécurité",
+];
+
+/// Codes that open no door. A hint inside of these is none.
+const OTHER: &[&str] = &[
+    "code postal",
+    "code promo",
+    "code de réduction",
+    "code de reduction",
+    "code avantage",
+    "code barre",
+    "code-barre",
+    "promo code",
+    "discount code",
+    "coupon code",
+    "zip code",
+    "postal code",
+    "area code",
+    "error code",
+    "code d'erreur",
+    "code d’erreur",
+    "kod rabatowy",
+    "kod pocztowy",
 ];
 
 fn plausible(tok: &str) -> bool {
@@ -39,7 +67,11 @@ fn plausible(tok: &str) -> bool {
 }
 
 pub fn find(text: &str) -> Option<String> {
-    let low = text.to_lowercase();
+    let mut low = text.to_lowercase();
+    // As many bytes as before: places are looked up in it below.
+    for o in OTHER {
+        low = low.replace(o, &" ".repeat(o.len()));
+    }
     if !HINTS.iter().any(|h| low.contains(h)) {
         return None;
     }
@@ -91,6 +123,20 @@ mod tests {
         assert_eq!(find("Verification code: 7KQ2XM").as_deref(), Some("7KQ2XM"));
         assert_eq!(find("Kod: 0042. Ważny 10 minut").as_deref(), Some("0042"));
         assert_eq!(find("G-123456 is your Google verification code").as_deref(), Some("123456"));
+    }
+    #[test]
+    fn finds_in_french_mails() {
+        for t in [
+            "Shopify\n482913 est votre code de vérification",
+            "Votre mot de passe à usage unique : 482913",
+            "Confirmez votre connexion avec 482 913",
+            "Code postal 75001. Votre code de connexion : 482913",
+        ] {
+            assert_eq!(find(t).as_deref(), Some("482913"), "{t}");
+        }
+        for t in ["Code promo NOEL2026 : -20 %", "Livraison au code postal 75001", "Code d'erreur 50012 sur le serveur"] {
+            assert_eq!(find(t), None, "{t}");
+        }
     }
     /// Letters that take more than one byte must not move the place of the hint.
     #[test]

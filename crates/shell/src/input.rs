@@ -224,6 +224,12 @@ impl App {
         let win = self.screens[n].input;
         let hit = at.and_then(|(x, y)| self.screens[n].hit(&self.st, x, y)).map(|(s, p)| (win, s, p));
         self.pointer = at.map(|(x, y)| (win, x, y));
+        // The wave of the icons goes with every move, not only from one icon to the next.
+        let over = at.filter(|_| matches!(hit, Some((_, Slot::Bar(Island::Apps), _)))).map(|p| p.0);
+        for (k, s) in self.screens.iter_mut().enumerate() {
+            let x = over.filter(|_| k == n);
+            let _ = s.with(&self.st, self.motion, Slot::Bar(Island::Apps), |cx, s| s.page.crest(cx, x.map(|x| x - s.rect.x)));
+        }
         if hit == self.hover {
             return;
         }
@@ -554,8 +560,9 @@ impl App {
         let Grab::App(id, _) = &self.grab else { return };
         let id = id.clone();
         let scale = self.screens[n].scale;
-        let _ = self.screens[n].with(&self.st, self.motion, Slot::Bar(Island::Apps), |_, s| {
+        let _ = self.screens[n].with(&self.st, self.motion, Slot::Bar(Island::Apps), |cx, s| {
             s.page.held = Some(id.clone());
+            s.page.crest(cx, Some(x - s.rect.x))?;
             s.page.carry(&id, x - s.rect.x, scale)
         });
         // The others make room.

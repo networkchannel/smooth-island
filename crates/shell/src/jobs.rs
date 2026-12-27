@@ -65,7 +65,8 @@ pub enum Msg {
     /// The threads of T3 Code, if they could be read.
     Agents(Option<Vec<Agent>>),
     /// A small picture of the desktop, its colour, and blurred ones for glass, by screen.
-    Wallpaper(Pixels, Option<Color>, Vec<(isize, Pixels)>),
+    /// Small, its accent, blurred for each screen, and as large as the desktop if that was wanted.
+    Wallpaper(Pixels, Option<Color>, Vec<(isize, Pixels)>, Option<Pixels>),
     Wallpapers(Vec<String>),
     ChosenIcon(String, String),
     /// Colour under the pointer while picking; `true` when it was clicked.
@@ -215,9 +216,9 @@ fn keep_picture(p: &Pixels, png: Option<&[u8]>, from: &str) -> Option<Copied> {
     })
 }
 
-/// Measures the computer when asked: `Some(true)` also lists what takes the most memory, `Some(false)` processor.
-pub fn stats(link: &Link) -> Sender<Option<bool>> {
-    let (tx, rx) = channel::<Option<bool>>();
+/// Measures the computer when asked, and lists the hungriest programs if told what for.
+pub fn stats(link: &Link) -> Sender<Option<os::stats::By>> {
+    let (tx, rx) = channel::<Option<os::stats::By>>();
     let link = link.clone();
     thread("stats", move || {
         let mut s = os::stats::Sampler::default();
@@ -412,6 +413,8 @@ pub struct Found {
     pub t3: Option<usize>,
     /// Whether the official Antigravity CLI (`agy`) binary is installed.
     pub antigravity_cli: bool,
+    /// Whether Claude Code told its limits; `None` when it is not on this PC.
+    pub claude: Option<bool>,
     /// Accounts in each source of one's own.
     pub own: Vec<usize>,
 }
@@ -436,6 +439,10 @@ pub fn limits(link: &Link, cfg: &smooth_core::config::Ai) {
     thread("limits", move || {
         let f = claude_file();
         let mut all: Vec<Plan> = std::fs::read_to_string(&f).ok().and_then(|t| usage::claude(&t, age(&f)?)).into_iter().collect();
+        let bin = cfg.claude.then(claude_bin).flatten();
+        let said = bin.as_deref().map(claude_usage);
+        let claude = said.as_ref().map(|p| p.is_some());
+        all.extend(said.flatten());
         if cfg.codex {
             all.extend(codex());
         }
@@ -448,7 +455,7 @@ pub fn limits(link: &Link, cfg: &smooth_core::config::Ai) {
         // It reads all accounts together, so one that stayed behind was removed there.
         let newest = t3.iter().map(|p| p.seen).max().unwrap_or(0);
         t3.retain(|p| p.seen > newest - 86400);
-        let mut found = Found { t3: files.map(|_| t3.len()), antigravity_cli: agy.is_some(), own: vec![] };
+        let mut found = Found { t3: files.map(|_| t3.len()), antigravity_cli: agy.is_some(), claude, own: vec![] };
         if cfg.t3 {
             all.extend(t3);
         }
@@ -506,6 +513,102 @@ fn codex() -> Option<Plan> {
         f.read_to_end(&mut b).ok()?;
         usage::codex(&String::from_utf8_lossy(&b), *at)
     })
+}
+
+/// Claude Code itself: the newest one the desktop app keeps, or the one that was installed by hand.
+pub fn claude_bin() -> Option<PathBuf> {
+    let inside = |p: &PathBuf| -> Vec<PathBuf> { std::fs::read_dir(p).into_iter().flatten().flatten().map(|e| e.path()).collect() };
+    let number = |p: &PathBuf| -> Vec<u32> { p.file_name().map_or(vec![], |n| n.to_string_lossy().split('.').map(|x| x.parse().unwrap_or(0)).collect()) };
+    if let Some(roaming) = std::env::var_os("APPDATA") {
+        let mut versions = inside(&PathBuf::from(roaming).join(r"Claude\claude-code"));
+        versions.sort_by_key(number);
+        for v in versions.iter().rev() {
+            let deeper = inside(v).into_iter().map(|d| d.join("claude.exe"));
+            if let Some(p) = std::iter::once(v.join("claude.exe")).chain(deeper).find(|p| p.is_file()) {
+                return Some(p);
+            }
+        }
+    }
+    let own = std::env::var_os("USERPROFILE").map(|h| PathBuf::from(h).join(r".local\bin"));
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let dirs: Vec<_> = own.into_iter().chain(std::env::split_paths(&path)).collect();
+    dirs.iter().flat_map(|d| ["claude.exe", "claude.cmd"].map(|n| d.join(n))).find(|p| p.is_file())
+}
+fn claude_command(bin: &std::path::Path) -> std::process::Command {
+    use std::process::Command;
+    let mut c = if bin.extension().is_some_and(|e| e.eq_ignore_ascii_case("cmd")) {
+        let mut c = Command::new("cmd.exe");
+        c.arg("/C").arg(bin);
+        c
+    } else {
+        Command::new(bin)
+    };
+    // Started from within a session of its own, it would take itself for a part of that one.
+    for (k, _) in std::env::vars_os() {
+        let k = k.to_string_lossy().to_uppercase();
+        if k == "CLAUDECODE" || k.starts_with("CLAUDE_CODE_") && k != "CLAUDE_CODE_GIT_BASH_PATH" {
+            c.env_remove(k);
+        }
+    }
+    c
+}
+/// Opens Claude Code's own sign-in in a window; Smooth sees nothing of it.
+pub fn claude_sign_in() -> std::io::Result<()> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NEW_CONSOLE: u32 = 0x0000_0010;
+    let bin = claude_bin().ok_or(std::io::ErrorKind::NotFound)?;
+    claude_command(&bin).args(["auth", "login"]).creation_flags(CREATE_NEW_CONSOLE).spawn()?;
+    Ok(())
+}
+/// Its own `/usage`, which costs nothing. At most every five minutes.
+fn claude_usage(bin: &std::path::Path) -> Option<Plan> {
+    use std::io::Read;
+    use std::os::windows::process::CommandExt;
+    use std::process::Stdio;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    type Kept = (Instant, Option<i64>, Option<Plan>);
+    static KEPT: Mutex<Option<Kept>> = Mutex::new(None);
+    // When it last signed in or out. Only the time of that file matters, never what is in it.
+    let home = std::env::var_os("CLAUDE_CONFIG_DIR").map(PathBuf::from).or_else(|| Some(PathBuf::from(std::env::var_os("USERPROFILE")?).join(".claude")));
+    let signed = home.and_then(|h| age(&h.join(".credentials.json")));
+    // Held meanwhile: two at once would be one too many.
+    let mut kept = KEPT.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((at, was, p)) = &*kept {
+        if at.elapsed().as_secs() < 290 && (p.is_some() || *was == signed) {
+            return p.clone();
+        }
+    }
+    let plan = (|| {
+        // No hooks, plugins or servers, and nothing left behind in the list of sessions.
+        let mut child = claude_command(bin)
+            .args(["-p", "/usage", "--no-session-persistence", "--strict-mcp-config", "--setting-sources="])
+            .current_dir(data_dir())
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()
+            .ok()?;
+        let mut out = child.stdout.take()?;
+        let (done, text) = channel();
+        std::thread::spawn(move || {
+            let mut b = vec![];
+            let _ = out.read_to_end(&mut b);
+            let _ = done.send(b);
+        });
+        let text = text.recv_timeout(Duration::from_secs(20));
+        if text.is_err() {
+            let _ = child.kill();
+        }
+        let _ = child.wait();
+        let now = os::util::now();
+        usage::claude_text(&String::from_utf8_lossy(&text.ok()?), now, to_local(now) - now)
+    })();
+    // One failure does not make the last numbers wrong; they carry their own time.
+    let old = kept.take().and_then(|k| k.2).filter(|p| p.seen > os::util::now() - 3600);
+    let plan = plan.or(old);
+    *kept = Some((Instant::now(), signed, plan.clone()));
+    plan
 }
 
 fn antigravity(bin: Option<&std::path::Path>) -> Option<Plan> {
@@ -570,7 +673,7 @@ fn agy_usage(bin: &std::path::Path) -> Option<Plan> {
 }
 
 /// `screens`: the ones that need a blurred picture, as id, x, y, width, height.
-pub fn wallpaper(link: &Link, main: (i32, i32), screens: Vec<(isize, i32, i32, i32, i32)>) {
+pub fn wallpaper(link: &Link, main: (i32, i32), screens: Vec<(isize, i32, i32, i32, i32)>, blur: usize, whole: Option<(u32, u32)>) {
     let link = link.clone();
     thread("wallpaper", move || {
         let small = os::wallpaper::pixels(&os::wallpaper::current(main.0, main.1), 320, 180);
@@ -579,11 +682,12 @@ pub fn wallpaper(link: &Link, main: (i32, i32), screens: Vec<(isize, i32, i32, i
             .into_iter()
             .map(|(id, x, y, w, h)| {
                 let mut p = os::wallpaper::pixels(&os::wallpaper::current(x + w / 2, y + h / 2), (w / 8).max(1) as u32, (h / 8).max(1) as u32);
-                p.blur(9);
+                p.blur(blur);
                 (id, p)
             })
             .collect();
-        link.send(Msg::Wallpaper(small, accent, blurred));
+        let whole = whole.map(|(w, h)| os::wallpaper::pixels(&os::wallpaper::current(main.0, main.1), w, h));
+        link.send(Msg::Wallpaper(small, accent, blurred, whole));
     });
 }
 

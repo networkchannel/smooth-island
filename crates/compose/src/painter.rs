@@ -407,6 +407,27 @@ impl<'a> Painter<'a> {
             }
         }
     }
+    /// The part `a` of an image that covers all of `whole`, shrunk around the middle of `a`.
+    pub fn pane(&self, b: &Bitmap, whole: Rect, a: Rect, radius: f32, shrink: (f32, f32)) {
+        let Some(img) = self.upload(b) else { return };
+        let k = (whole.w / b.w as f32).max(whole.h / b.h as f32);
+        let (x, y) = (whole.cx() - b.w as f32 * k / 2.0, whole.cy() - b.h as f32 * k / 2.0);
+        let m = Matrix3x2 { M11: k * shrink.0, M12: 0.0, M21: 0.0, M22: k * shrink.1, M31: a.cx() + (x - a.cx()) * shrink.0, M32: a.cy() + (y - a.cy()) * shrink.1 };
+        unsafe {
+            let props = D2D1_BITMAP_BRUSH_PROPERTIES1 { extendModeX: D2D1_EXTEND_MODE_CLAMP, extendModeY: D2D1_EXTEND_MODE_CLAMP, interpolationMode: D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC };
+            if let Ok(br) = self.dc.CreateBitmapBrush(&img, Some(&props), Some(&D2D1_BRUSH_PROPERTIES { opacity: 1.0, transform: m })) {
+                self.dc.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: r(a), radiusX: radius, radiusY: radius }, &br);
+            }
+        }
+    }
+    /// An outline whose colour changes, across or from top to bottom.
+    pub fn stroke_gradient(&self, a: Rect, radius: f32, width: f32, stops: &[(f32, Color)], across: bool) {
+        let a = a.inset(width / 2.0, width / 2.0);
+        let q = (radius - width / 2.0).max(0.0).min(a.w / 2.0).min(a.h / 2.0);
+        if let Some(b) = self.gradient(stops, (a.x, a.y), (if across { a.right() } else { a.x }, a.bottom())) {
+            unsafe { self.dc.DrawRoundedRectangle(&D2D1_ROUNDED_RECT { rect: r(a), radiusX: q, radiusY: q }, &b, width, None) }
+        }
+    }
     /// The whole image inside `a`, keeping its shape.
     pub fn image_fit(&self, b: &Bitmap, a: Rect, opacity: f32) {
         if !self.sees(a) {

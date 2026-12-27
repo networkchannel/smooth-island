@@ -70,11 +70,15 @@ pub fn run(args: &[String]) -> Result<()> {
             eprintln!("unknown view: {name}");
             std::process::exit(2);
         };
-        if let Some(mode) = val("island").filter(|_| name == "bar" || name.starts_with("pill-")) {
+        if has("liquid") {
+            st.cfg.look.glass = smooth_core::config::Glass::Liquid;
+            st.pal = Palette::new(st.pal.dark, st.pal.accent, smooth_compose::glass::tint(st.cfg.look.tint, true));
+        }
+        if let Some(mode) = val("island").filter(|_| name == "bar" || name.starts_with("pill-") || name.starts_with("settings")) {
             st.cfg.bar.dynamic_island = true;
             if name == "bar" {
                 st.code = None;
-                st.cfg.bar.order = vec![Island::Disk, Island::Cpu, Island::Memory, Island::Apps, Island::Status, Island::Ai];
+                st.cfg.bar.order = vec![Island::System, Island::Apps, Island::Status, Island::Ai];
             }
             st.islands.entry(1).or_default().mode = match mode {
                 "tucked" => IslandMode::Tucked,
@@ -423,10 +427,25 @@ fn agent(title: &str, phase: Phase) -> Agent {
     Agent { id: title.into(), title: title.into(), project: "Notes".into(), run: String::new(), phase }
 }
 
-fn glass(p: &mut Painter, st: &State, what: &What, r: Rect) {
+/// `wall`: the blurred wallpaper and where it lies.
+fn glass(p: &mut Painter, st: &State, what: &What, r: Rect, wall: Option<(&Bitmap, Rect)>) {
     let radius = views::radius(what, r.h);
+    let pill = matches!(what, What::Island(Island::Pill)) && st.cfg.bar.dynamic_island;
+    if let Some((b, whole)) = wall.filter(|_| !pill) {
+        use smooth_compose::glass::{bar_colors, liquid_rim, BENDS, DEPTH, THICK};
+        for (by, d) in BENDS {
+            let a = r.inset(by, by);
+            p.pane(b, whole, a, (radius - by).max(0.0), (r.w / (r.w + d * 2.0), r.h / (r.h + d * 2.0)));
+        }
+        let (c, _) = bar_colors(&st.pal, false, None);
+        p.fill_gradient(r, radius, &[(0.0, c[0]), (0.36, c[1]), (1.0, c[2])], false);
+        let k = if st.pal.dark { 1.0 } else { 2.0 };
+        p.stroke_gradient(r, radius, THICK, &[(0.0, Color::WHITE.alpha(DEPTH[0] * k)), (0.5, Color::WHITE.alpha(DEPTH[1] * k)), (1.0, Color::WHITE.alpha(DEPTH[2] * k))], false);
+        p.stroke_gradient(r, radius, 1.0, &liquid_rim(st.pal.dark), true);
+        return;
+    }
     if let What::Island(i) = what {
-        let (colors, rim) = smooth_compose::glass::bar_colors(&st.pal, *i == Island::Pill && st.cfg.bar.dynamic_island);
+        let (colors, rim) = smooth_compose::glass::bar_colors(&st.pal, *i == Island::Pill && st.cfg.bar.dynamic_island, st.islands.get(&1).and_then(|i| i.tone));
         p.fill_gradient(r, radius, &[(0.0, colors[0]), (0.36, colors[1]), (1.0, colors[2])], false);
         p.stroke(r, radius, 1.0, rim[1]);
         return;
@@ -499,6 +518,12 @@ fn paint(gfx: &Rc<Gfx>, st: &State, list: &[What], scale: f32, background: Optio
         }
     };
     let (pw, ph) = ((w * scale) as u32, (h * scale) as u32);
+    let soft = st.wallpaper.as_ref().filter(|_| st.cfg.look.glass == smooth_core::config::Glass::Liquid).map(|b| {
+        let mut p = Pixels { w: b.w, h: b.h, bgra: b.bgra.clone() }.shrink(240, 135);
+        p.blur(4);
+        Bitmap::new(p.w, p.h, p.bgra)
+    });
+    let wall = soft.as_ref().map(|b| (&**b, rect(0.0, 0.0, w, h)));
     let px = gfx.offscreen(pw, ph, scale, |p| {
         match (background, &st.wallpaper) {
             (Some(bg), _) => p.fill(p.area(), 0.0, bg),
@@ -511,13 +536,13 @@ fn paint(gfx: &Rc<Gfx>, st: &State, list: &[What], scale: f32, background: Optio
                 for (i, r) in all {
                     let r = if crate::overlay::is_top(st, i) { r } else { r.offset(0.0, h - ctx.h) };
                     let what = What::Island(i);
-                    glass(p, st, &what, r);
+                    glass(p, st, &what, r, wall);
                     view(p, st, ctx, &what, r);
                 }
             }
             Some(x) => {
                 let r = rect(40.0, 40.0, w - 80.0, h - 80.0);
-                glass(p, st, x, r);
+                glass(p, st, x, r, wall);
                 view(p, st, ctx, x, r);
             }
         }
@@ -574,6 +599,8 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
     (notes.target, notes.remove) = (r"C:\Program Files\Notes\notes.exe".into(), Remove::Entry(Entry { name: "Notes".into(), ..Default::default() }));
     let ids: Vec<String> = st.apps.iter().map(|a| a.id.clone()).collect();
     st.taskbar_pins = ids[..5].to_vec();
+    st.apps.push(app("com.squirrel.AnthropicClaude.claude", "Claude", ""));
+    st.apps.push(app("OpenAI.Codex_2p2nqsd0c76g0!App", "ChatGPT", ""));
     st.tasks = ids
         .iter()
         .enumerate()
@@ -653,12 +680,13 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
     st.plans = vec![os::power::Plan { id: 1, name: "Balanced".into(), active: true }, os::power::Plan { id: 2, name: "High performance".into(), active: false }];
     const GB: u64 = 1 << 30;
     let disk = |letter, label: &str, free, total, busy| os::stats::Disk { letter, label: label.into(), free: free * GB, total: total * GB, busy };
-    st.stats = os::stats::Stats { cpu: 0.41, mem_used: 27 * GB, mem_total: 32 * GB, disks: vec![disk('C', "", 296, 953, 0.23), disk('D', "Games", 120, 1862, 0.04)], down: 1.4e6, up: 9.2e4 };
+    st.stats = os::stats::Stats { cpu: 0.41, gpu: Some(0.03), mem_used: 27 * GB, mem_total: 32 * GB, disks: vec![disk('C', "", 296, 953, 0.23), disk('D', "Games", 120, 1862, 0.04)], down: 1.4e6, up: 9.2e4 };
+    st.gpu = (0..60).map(|i| 0.12 + 0.15 * (i as f32 * 0.22).cos().abs()).collect();
     st.cpu = (0..60).map(|i| 0.25 + 0.2 * (i as f32 * 0.35).sin().abs() + if i % 13 == 0 { 0.25 } else { 0.0 }).collect();
     st.traffic = (0..60).map(|i| (6e5 + 5e5 * (i as f32 * 0.3).sin(), 1e5 + 8e4 * (i as f32 * 0.5).cos())).collect();
     st.top = [("explorer", 0.12, 900), ("notepad", 0.06, 420), ("regedit", 0.02, 300), ("write", 0.01, 210), ("hh", 0.01, 120), ("splwow64", 0.0, 80)]
         .iter()
-        .map(|p| os::stats::Process { exe: format!(r"C:\Windows\{}.exe", p.0), cpu: p.1, memory: p.2 << 20 })
+        .map(|p| os::stats::Process { exe: format!(r"C:\Windows\{}.exe", p.0), cpu: p.1, gpu: p.1 / 2.0, memory: p.2 << 20 })
         .collect();
     let utc = os::util::now();
     let note = |id, app: &str, aumid: &str, title: &str, body: &str, ago| os::notify::Note {
@@ -705,7 +733,7 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
         plan("claude", "Claude", "Claude", vec![win("", 58.0, 7200, 18000), win("", 34.0, 4 * 86400, 7 * 86400)], 0),
         plan("codex", "Codex", "Codex", vec![win("", 81.0, 9000, 18000), win("", 61.0, 2 * 86400, 7 * 86400)], 4000),
     ];
-    st.found = crate::jobs::Found { t3: Some(2), antigravity_cli: false, own: vec![] };
+    st.found = crate::jobs::Found { t3: Some(2), antigravity_cli: false, claude: Some(true), own: vec![] };
     st.github = (0..200).map(|i| (day.add(i - 199), [0, 2, 1, 3, 4, 0, 1][(i * i) as usize % 7], (i * i) as u32 % 7 * 2)).map(|(d, l, n)| (d, l, if l == 0 { 0 } else { n.max(1) })).collect();
     for d in 0..7 {
         for (i, a) in ids.iter().enumerate().take(5) {

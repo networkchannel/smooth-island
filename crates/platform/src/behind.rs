@@ -16,7 +16,11 @@ pub type Zone = (i32, i32, i32, i32);
 /// For each row of pixels, how far it is from the middle to the first thing on either side.
 /// Without rows there is no window at all.
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct Strip(Vec<i32>);
+pub struct Strip {
+    half: Vec<i32>,
+    /// The colour of the windows around the middle, as red, green and blue.
+    pub color: Option<[u8; 3]>,
+}
 
 /// Neighbours that differ by more than this belong to a letter, an icon or a picture.
 /// Gradients, shades of a title bar and the pale outlines of fields stay below it.
@@ -24,11 +28,15 @@ const INK: u8 = 26;
 
 impl Strip {
     pub fn clear(&self) -> bool {
-        self.0.is_empty()
+        self.half.is_empty()
     }
     /// Is the middle free, `w` wide and from the top down to `h`?
     pub fn fits(&self, w: f32, h: f32) -> bool {
-        self.0.iter().take(h.ceil() as usize).all(|half| *half as f32 >= w / 2.0)
+        self.room(h).is_none_or(|room| room >= w)
+    }
+    /// How wide the free middle is, from the top down to `h`. None: as wide as anybody likes.
+    pub fn room(&self, h: f32) -> Option<f32> {
+        self.half.iter().take(h.ceil() as usize).min().map(|half| *half as f32 * 2.0)
     }
     /// `owner` says which window a pixel is from, 0 for the desktop. Where one window ends and
     /// the next begins there is an edge, but nothing to read.
@@ -44,7 +52,24 @@ impl Strip {
             let left = (0..mid).rev().find(|x| ink(*x)).map_or(mid, |x| mid.saturating_sub(x + STEP));
             left.min(right) as i32
         });
-        Strip(rows.collect())
+        let half = rows.collect();
+        // Most of a title bar is its background, so that is the value in the middle.
+        let near = mid.min(120);
+        let mut found: [Vec<u8>; 3] = Default::default();
+        for (own, px) in owner.chunks_exact(w).zip(bgra.chunks_exact(w * 4)) {
+            for x in (mid - near..mid + near).step_by(3).filter(|x| own[*x] != 0) {
+                for (c, list) in found.iter_mut().enumerate() {
+                    list.push(px[x * 4 + 2 - c]);
+                }
+            }
+        }
+        let color = (!found[0].is_empty()).then(|| {
+            found.map(|mut v| {
+                let n = v.len() / 2;
+                *v.select_nth_unstable(n).1
+            })
+        });
+        Strip { half, color }
     }
 }
 
@@ -153,7 +178,7 @@ mod tests {
         // A gradient across, and a line under a title bar.
         assert!(strip(20, |x, _| ((x / 2) as u8, 1)).fits(200.0, 20.0));
         assert!(strip(20, |_, y| (if y == 9 { 200 } else { 24 }, 1)).fits(200.0, 20.0));
-        assert!(Strip::default().clear() && Strip::default().fits(5000.0, 50.0));
+        assert!(Strip::default().clear() && Strip::default().fits(5000.0, 50.0) && Strip::default().room(50.0).is_none());
     }
     #[test]
     fn words_leave_the_room_between_them() {
@@ -164,6 +189,7 @@ mod tests {
         assert!(!s.fits(130.0, 20.0));
         let s = strip(4, |x, _| (if x == 100 { 230 } else { 24 }, 1));
         assert!(!s.fits(8.0, 4.0));
+        assert_eq!((s.color, s.room(4.0)), (Some([24; 3]), Some(0.0)));
     }
     #[test]
     fn where_windows_meet_is_no_content() {

@@ -11,7 +11,9 @@ use std::cmp::Ordering;
 pub const GAP: f32 = 8.0;
 pub const MARGIN: f32 = 8.0;
 /// The strip kept free for the bar.
-pub const STRIP: f32 = bar::PILL_H + MARGIN * 2.0 - 4.0;
+pub fn strip(st: &State) -> f32 {
+    bar::bar_h(st).max(bar::PILL_H) + MARGIN * 2.0 - 4.0
+}
 
 /// Center the app strip as far as the two sides allow. When just one side
 /// reaches the screen margin, shift by the missing space only.
@@ -172,15 +174,16 @@ pub fn popover(st: &State, ctx: Ctx, from: Rect, size: (f32, f32)) -> Rect {
 pub fn above(st: &State, ctx: Ctx, from: Rect, s: (f32, f32), gap: f32) -> Rect {
     let x = (from.cx() - s.0 / 2.0).clamp(MARGIN, (ctx.w - s.0 - MARGIN).max(MARGIN));
     let top_from = st.cfg.bar.edge == Edge::Top || (st.cfg.bar.dynamic_island && from.cy() < ctx.h / 2.0);
-    let bottom = ctx.h - MARGIN - bar::PILL_H;
+    let bottom = ctx.h - MARGIN - bar::bar_h(st).max(bar::PILL_H);
     let y = if top_from { from.bottom().max(MARGIN + bar::PILL_H - 3.0) + gap } else { from.y.min(bottom + 3.0) - gap - s.1 };
     rect(x, y.clamp(MARGIN, (ctx.h - s.1 - MARGIN).max(MARGIN)), s.0, s.1)
 }
 /// A menu at a point: beside the pointer, or next to the bar, never off the screen.
 pub fn at(st: &State, ctx: Ctx, x: f32, y: f32, s: (f32, f32)) -> Rect {
     let bottom = st.cfg.bar.edge == Edge::Bottom;
-    if if bottom { y > ctx.h - STRIP } else { y < STRIP } {
-        return above(st, ctx, rect(x, if bottom { ctx.h - STRIP } else { STRIP }, 0.0, 0.0), s, 4.0);
+    let strip = strip(st);
+    if if bottom { y > ctx.h - strip } else { y < strip } {
+        return above(st, ctx, rect(x, if bottom { ctx.h - strip } else { strip }, 0.0, 0.0), s, 4.0);
     }
     let top = if y + s.1 > ctx.h - MARGIN { y - s.1 } else { y };
     rect(x.clamp(MARGIN, (ctx.w - s.0 - MARGIN).max(MARGIN)), top.clamp(MARGIN, (ctx.h - s.1 - MARGIN).max(MARGIN)), s.0, s.1)
@@ -332,7 +335,7 @@ mod tests {
         for monitor in 0..=2 {
             ctx.monitor = monitor;
             let r = pill(&st, ctx);
-            assert_eq!(r.h, [44.0, 28.0, 10.0][monitor as usize]);
+            assert_eq!(r.h, [50.0, 30.0, 10.0][monitor as usize]);
             assert!((r.cx() - ctx.w / 2.0).abs() <= 0.5);
         }
         st.in_use.microphone.push("Meeting".into());
@@ -380,7 +383,7 @@ mod tests {
         st.in_use.camera.push("Camera".into());
         let both = size(&st);
         assert!(compact.0 < full.0 && full.0 < mic.0 && mic.0 < both.0);
-        assert!(both.0 < 440.0);
+        assert!(both.0 < 540.0);
         assert_eq!(both.1, full.1);
     }
 
@@ -401,7 +404,7 @@ mod tests {
         st.islands.entry(ctx.monitor).or_default().mode = crate::state::IslandMode::Compact;
         let compact = islands(&st, &sh, &mut ctx, None).into_iter().find(|x| x.0 == Island::Pill).unwrap().1;
         assert_eq!(compact.y, 3.0);
-        assert_eq!(compact.h, 28.0);
+        assert_eq!(compact.h, 30.0);
         st.islands.entry(ctx.monitor).or_default().mode = crate::state::IslandMode::Tucked;
         let tucked = islands(&st, &sh, &mut ctx, None).into_iter().find(|x| x.0 == Island::Pill).unwrap().1;
         assert_eq!(tucked.y, 2.0);

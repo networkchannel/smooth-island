@@ -52,6 +52,8 @@ pub mod g {
     pub const TIMER: char = '\u{E916}';
     pub const CLOCK: char = '\u{E823}';
     pub const CPU: char = '\u{E950}';
+    /// Not in the font of Windows: `views::bar::sign` draws it.
+    pub const GPU: char = '\u{F8FF}';
     pub const MEMORY: char = '\u{EEA0}';
     pub const DISK: char = '\u{EDA2}';
     pub const NETWORK: char = '\u{E968}';

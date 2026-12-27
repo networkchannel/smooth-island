@@ -49,7 +49,10 @@ choice!(
     /// What the disk island tells: the space that is left, or how busy the drive is.
     DiskShows { Free, Activity }
 );
-choice!(Glass { Live, Wallpaper, Solid });
+choice!(
+    /// `Liquid`: clear glass that bends what is behind its edges.
+    Glass { Live, Liquid, Wallpaper, Solid }
+);
 choice!(Theme { Dark, Light, Auto });
 choice!(MotionStyle { Springy, Calm });
 choice!(MotionSpeed { Normal, Relaxed, Snappy });
@@ -91,6 +94,9 @@ impl Engine {
     }
 }
 
+// How much of a good thing: the bar, the Dynamic Island, the swelling of the icons.
+choice!(Amount { Normal, Small, Large });
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Island {
@@ -106,11 +112,28 @@ pub enum Island {
     ScreenTime,
     Wallpaper,
     Tray,
+    /// Processor, graphics card and memory in one, and a disk only when it is nearly full.
+    System,
+    Gpu,
 }
 
 impl Island {
-    pub const ALL: &'static [Island] =
-        &[Island::Status, Island::Pill, Island::Apps, Island::Memory, Island::Cpu, Island::Disk, Island::Network, Island::Ai, Island::Github, Island::ScreenTime, Island::Wallpaper, Island::Tray];
+    pub const ALL: &'static [Island] = &[
+        Island::Status,
+        Island::Pill,
+        Island::Apps,
+        Island::System,
+        Island::Memory,
+        Island::Cpu,
+        Island::Gpu,
+        Island::Disk,
+        Island::Network,
+        Island::Ai,
+        Island::Github,
+        Island::ScreenTime,
+        Island::Wallpaper,
+        Island::Tray,
+    ];
     /// The pill and the apps are the bar itself; the rest can be switched off.
     pub fn fixed(self) -> bool {
         matches!(self, Island::Pill | Island::Apps | Island::Status)
@@ -169,6 +192,8 @@ pub struct Look {
     pub marquee: bool,
     pub album_colour: bool,
     pub animated_wallpaper: bool,
+    /// The time and the day on the animated wallpaper.
+    pub desktop_clock: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -177,6 +202,15 @@ pub struct Bar {
     pub edge: Edge,
     pub dynamic_island: bool,
     pub adaptive_island: bool,
+    pub island_size: Amount,
+    /// The Dynamic Island takes on a shade of a dark window behind it.
+    pub island_tone: bool,
+    /// The Dynamic Island opens for a moment when a new song starts.
+    pub island_songs: bool,
+    /// What is left of Claude Code, next to whatever the island shows.
+    pub island_quota: bool,
+    /// Height of the bar below the Dynamic Island.
+    pub size: Amount,
     pub order: Vec<Island>,
     pub all_screens: bool,
     /// Only with a bar on every screen.
@@ -189,6 +223,9 @@ pub struct Bar {
     /// App icon size in device-independent pixels.
     pub icon_size: f32,
     pub magnify: bool,
+    pub magnify_by: Amount,
+    /// Leave out what needs no attention, such as a full battery.
+    pub tidy: bool,
     pub middle_click_closes: bool,
     pub labels: bool,
     pub disk: DiskShows,
@@ -255,6 +292,8 @@ pub struct Alerts {
     pub do_not_disturb: bool,
     pub in_pill: bool,
     pub codes: bool,
+    /// Put a login code on the clipboard as soon as it comes.
+    pub copy_codes: bool,
     pub seconds: u32,
     pub agents: Agents,
     /// Screenshots wait in the pill for a moment, to be dragged somewhere.
@@ -282,6 +321,8 @@ pub struct Feeds {
 pub struct Ai {
     /// Read what T3 Code knows.
     pub t3: bool,
+    /// Ask the Claude Code on this PC.
+    pub claude: bool,
     pub codex: bool,
     pub antigravity: bool,
     /// Files and https addresses with numbers of one's own.
@@ -328,6 +369,7 @@ impl Default for Look {
             marquee: true,
             album_colour: true,
             animated_wallpaper: false,
+            desktop_clock: true,
         }
     }
 }
@@ -338,6 +380,11 @@ impl Default for Bar {
             edge: Edge::Bottom,
             dynamic_island: false,
             adaptive_island: true,
+            island_size: Amount::Normal,
+            island_tone: true,
+            island_songs: true,
+            island_quota: true,
+            size: Amount::Normal,
             order: vec![Disk, Memory, Cpu, Status, Pill, Apps, Ai],
             all_screens: true,
             apps_on: AppsOn::Everywhere,
@@ -346,6 +393,8 @@ impl Default for Bar {
             reserve_space: true,
             icon_size: 26.0,
             magnify: true,
+            magnify_by: Amount::Normal,
+            tidy: true,
             middle_click_closes: false,
             labels: true,
             disk: DiskShows::Free,
@@ -374,7 +423,7 @@ impl Default for SearchCfg {
 }
 impl Default for Alerts {
     fn default() -> Self {
-        Self { do_not_disturb: false, in_pill: true, codes: true, seconds: 6, agents: Agents::Off, shots: true, muted: vec![] }
+        Self { do_not_disturb: false, in_pill: true, codes: true, copy_codes: false, seconds: 6, agents: Agents::Off, shots: true, muted: vec![] }
     }
 }
 impl Default for Games {
@@ -390,7 +439,7 @@ impl Default for Feeds {
 
 impl Default for Ai {
     fn default() -> Self {
-        Self { t3: true, codex: true, antigravity: true, sources: vec![], number: Number::Fullest, count: Count::Left, detail: Detail::Rings, warn: true, accounts: BTreeMap::new() }
+        Self { t3: true, claude: true, codex: true, antigravity: true, sources: vec![], number: Number::Fullest, count: Count::Left, detail: Detail::Rings, warn: true, accounts: BTreeMap::new() }
     }
 }
 impl Ai {

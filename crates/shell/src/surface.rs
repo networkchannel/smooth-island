@@ -4,11 +4,11 @@ use crate::state::{Field, State, What};
 use crate::ui::{draw_sprite, Ctx, Drawn, Out, Spot, Sprite, Ui};
 use crate::views;
 use smooth_compose::glass::{fade, go, scale, zoom};
-use smooth_compose::parts::{glide, soft_edges, Caret, Frame, Marquee, Wave};
+use smooth_compose::parts::{glide, soft_edges, Caret, Frame, Lens, Marquee, Wave};
 use smooth_compose::play;
 use smooth_compose::{Gfx, Glass, GlassStyle, Layer, Shape};
 use smooth_core::color::Color;
-use smooth_core::config::Edge;
+use smooth_core::config::{Amount, Edge};
 use smooth_core::{rect, Rect};
 use smooth_motion::{Motion, Spring};
 use std::collections::{BTreeMap, HashMap};
@@ -30,6 +30,8 @@ pub struct Cx<'a> {
 const TILE: f32 = 480.0;
 /// How much the hovered icon grows inside its capsule.
 const GROWTH: f32 = 1.10;
+/// How many icons away the wave under the pointer ends.
+const REACH: f32 = 2.5;
 
 pub fn px(r: Rect, k: f32) -> Rect {
     let (x, y) = ((r.x * k).round(), (r.y * k).round());
@@ -202,26 +204,22 @@ impl Body {
     }
 }
 
-/// A sprite on screen. A picture has two parts: the outer one glides to its place and grows under
+/// A sprite on screen. A picture has two parts: the outer one glides to its place and grows near
 /// the pointer, the picture inside gives way and hops.
 struct Live {
     sprite: Sprite,
     pic: Option<(ContainerVisual, Layer)>,
     dot: Option<Frame>,
-    zoomed: bool,
+    /// What it was told about the wave: how far, how large, and where it stands.
+    wave: Option<(f32, f32, f32)>,
     /// Last target in physical pixels. An unrelated repaint must not restart
     /// the springs for icons already travelling to the same position.
     target: Option<(f32, f32)>,
 }
 impl Live {
-    fn place(&mut self, r: Rect, lift: f32, zoom: bool, motion: Motion) -> Result<()> {
+    fn place(&mut self, r: Rect, motion: Motion) -> Result<()> {
         let Some((holder, _)) = &self.pic else { return Ok(()) };
-        let target = (r.x, r.y + lift);
-        let feedback = self.zoomed != zoom;
-        if feedback {
-            scale(holder, None, if zoom { GROWTH } else { 1.0 }, motion.feedback(), Duration::ZERO)?;
-            self.zoomed = zoom;
-        }
+        let target = (r.x, r.y);
         match self.target {
             None => glide(holder, target.0, target.1, None)?,
             Some((x, y)) => {
@@ -229,7 +227,7 @@ impl Live {
                     go(holder, h!("Offset.X"), None, target.0, motion.bar_slide(), Duration::ZERO)?;
                 }
                 if y != target.1 {
-                    go(holder, h!("Offset.Y"), None, target.1, if feedback { motion.feedback() } else { motion.bar_slide() }, Duration::ZERO)?;
+                    go(holder, h!("Offset.Y"), None, target.1, motion.bar_slide(), Duration::ZERO)?;
                 }
             }
         }
@@ -266,7 +264,8 @@ pub struct Page {
     wave: Option<(Rect, Color, Wave)>,
     marquee: Option<(Rect, String, Marquee)>,
     sprites: HashMap<String, Live>,
-    hovered_sprite: Option<String>,
+    /// The wave of the icons, and whether the pointer is over them.
+    lens: Option<(Lens, bool)>,
     /// On their way out: from where to take them, and when.
     gone: Vec<(ContainerVisual, Visual, Instant)>,
     turned: bool,
@@ -296,7 +295,7 @@ impl Page {
             wave: None,
             marquee: None,
             sprites: HashMap::new(),
-            hovered_sprite: None,
+            lens: None,
             gone: vec![],
             turned: false,
             held: None,
@@ -472,7 +471,7 @@ impl Page {
             let r = px(s.r, k);
             let was = old.remove(&s.key);
             let fresh = was.is_none();
-            let mut live = was.unwrap_or(Live { sprite: s.clone(), pic: None, dot: None, zoomed: false, target: None });
+            let mut live = was.unwrap_or(Live { sprite: s.clone(), pic: None, dot: None, wave: None, target: None });
             let q = r.h / 2.0;
             match &s.draw {
                 Drawn::Dot(col) => {
@@ -512,24 +511,33 @@ impl Page {
                         let ground = if s.draw == Drawn::Mark { r.h / 2.0 } else { self.ground(cx, r.h) };
                         l.visual.SetCenterPoint(Vector3 { X: r.w / 2.0, Y: ground, Z: 0.0 })?;
                     }
-                    if (fresh || changed) && s.magnify {
-                        holder.SetCenterPoint(Vector3 { X: r.w / 2.0, Y: r.h / 2.0, Z: 0.0 })?;
+                    // It grows away from the edge of the screen, so it rises as well.
+                    let ground = self.ground(cx, r.h);
+                    let wave = Self::swell(cx, s).map(|(reach, most)| (reach, most, ground));
+                    if wave != live.wave || (changed && wave.is_some()) {
+                        holder.SetCenterPoint(Vector3 { X: r.w / 2.0, Y: ground, Z: 0.0 })?;
+                        match wave {
+                            Some((reach, most, _)) => {
+                                if self.lens.is_none() {
+                                    self.lens = Some((Lens::new(cx.gfx)?, false));
+                                }
+                                self.lens.as_ref().unwrap().0.attach(&holder.cast()?, reach, most)?;
+                            }
+                            None => Lens::detach(&holder.cast()?)?,
+                        }
+                        live.wave = wave;
                     }
                     if fresh && !first {
                         fade(holder, Some(0.0), 1.0, cx.motion.content_in(), Duration::ZERO)?;
                         scale(&l.visual, Some(0.90), 1.0, cx.motion.bar_slide(), Duration::ZERO)?;
                     }
                     if self.held.as_deref() != Some(&s.key) {
-                        let zoom = s.magnify && cx.st.cfg.bar.magnify && !cx.motion.reduced && self.hovered_sprite.as_deref() == Some(&s.key);
-                        live.place(r, if zoom { self.sprite_lift(cx) } else { 0.0 }, zoom, cx.motion)?;
+                        live.place(r, cx.motion)?;
                     }
                 }
             }
             live.sprite = s.clone();
             self.sprites.insert(s.key.clone(), live);
-        }
-        if self.hovered_sprite.as_deref().is_some_and(|key| !self.sprites.contains_key(key)) {
-            self.hovered_sprite = None;
         }
         let out = cx.motion.popover();
         for (_, l) in old {
@@ -570,9 +578,31 @@ impl Page {
             0.0
         }
     }
-    /// Subtle vertical lift for the hovered icon, away from the screen edge.
-    fn sprite_lift(&self, cx: &Cx) -> f32 {
-        (if cx.st.cfg.bar.edge == Edge::Bottom { -1.5 } else { 1.5 } * cx.scale).round()
+    /// How far the wave under the pointer reaches, in pixels, and how large it makes an icon.
+    fn swell(cx: &Cx, s: &Sprite) -> Option<(f32, f32)> {
+        let bar = &cx.st.cfg.bar;
+        if !s.magnify || !bar.magnify || cx.motion.reduced {
+            return None;
+        }
+        let most = match bar.magnify_by {
+            _ if !bar.dynamic_island => GROWTH,
+            Amount::Small => 1.16,
+            Amount::Normal => 1.30,
+            Amount::Large => 1.42,
+        };
+        Some((views::bar::slot_w(cx.st) * REACH * cx.scale, most))
+    }
+    /// The pointer is over the icons, at `x` of the page, or has left them.
+    pub fn crest(&mut self, cx: &Cx, x: Option<f32>) -> Result<()> {
+        let Some((lens, over)) = &mut self.lens else { return Ok(()) };
+        if let Some(x) = x {
+            lens.follow(x * cx.scale)?;
+        }
+        if *over != x.is_some() {
+            *over = x.is_some();
+            lens.strength(if *over { 1.0 } else { 0.0 }, cx.motion.dock(*over))?;
+        }
+        Ok(())
     }
     /// Let a picture feel what happened to it.
     pub fn poke(&self, cx: &Cx, key: &str, p: Poke) -> Result<()> {
@@ -686,21 +716,6 @@ impl Page {
 
     pub fn hover(&mut self, cx: &Cx, p: Option<Place>) -> Result<()> {
         let k = cx.scale;
-        let next_sprite = p.and_then(|p| self.spot(p)).and_then(|s| s.pic.as_deref()).filter(|key| self.sprites.get(*key).is_some_and(|l| l.sprite.magnify)).map(str::to_string);
-        if next_sprite != self.hovered_sprite {
-            let prev = self.hovered_sprite.take();
-            let lift = self.sprite_lift(cx);
-            for key in prev.iter().chain(next_sprite.iter()) {
-                if self.held.as_ref() == Some(key) {
-                    continue;
-                }
-                if let Some(live) = self.sprites.get_mut(key) {
-                    let zoom = next_sprite.as_ref() == Some(key) && cx.st.cfg.bar.magnify && !cx.motion.reduced;
-                    live.place(px(live.sprite.r, k), if zoom { lift } else { 0.0 }, zoom, cx.motion)?;
-                }
-            }
-            self.hovered_sprite = next_sprite;
-        }
         let glow = p.and_then(|p| self.spot(p).and_then(|s| Some((p, s.r, s.glow?))));
         let (time, spring) = (cx.motion.content_in().mul_f32(0.6), cx.motion.feedback());
         // Within a list the highlight slides, across the page it does not.

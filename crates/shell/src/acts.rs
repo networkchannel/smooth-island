@@ -49,7 +49,8 @@ impl App {
                 if self.is_open(&w, at.monitor) && !self.soft {
                     self.close(true)
                 } else {
-                    let from = (self.st.cfg.bar.floating_panels && panel_owner(&w).is_some() || matches!(w, What::Widget(smooth_core::config::Island::Apps))).then_some(at.from);
+                    let from = (self.st.cfg.bar.floating_panels && (panel_owner(&w).is_some() || matches!(w, What::Widget(_))) || matches!(w, What::Widget(smooth_core::config::Island::Apps)))
+                        .then_some(at.from);
                     self.open(w, Some(at.monitor), from)
                 }
             }
@@ -208,11 +209,19 @@ impl App {
                 self.dismiss(id);
                 match note {
                     Some(notify::Note { link: Some(l), .. }) => self.act(Act::Url(l), at),
-                    Some(n) if !n.aumid.is_empty() => self.show(&self.st.sender(&n)),
+                    Some(n) if !n.aumid.is_empty() => {
+                        // An app that is only on the phone opens in Phone Link.
+                        let id = self.st.sender(&n);
+                        self.show(if smooth_platform::phone::app(&id).is_some() { smooth_platform::phone::LINK } else { &id })
+                    }
                     _ => {}
                 }
             }
             Act::NoteDismiss(id) => self.dismiss(id),
+            Act::Notes => {
+                self.st.tab = Tab::Notes;
+                self.act(Act::Toggle(What::Home), at);
+            }
             Act::NotesClear => {
                 let _ = self.to.notes.send(notify::Cmd::Clear);
                 self.st.notes.clear();
@@ -401,6 +410,12 @@ impl App {
                     let _ = std::process::Command::new(exe).spawn();
                 }
                 self.quit();
+            }
+            Act::ClaudeSignIn => {
+                match crate::jobs::claude_sign_in() {
+                    Ok(()) => self.say("Claude Code", tr("Sign in in the window that opened. The limits appear within a minute.")),
+                    Err(e) => self.say(tr("That did not work"), &e.to_string()),
+                }
             }
             Act::ClaudeSetup => {
                 match crate::install::claude_setup() {

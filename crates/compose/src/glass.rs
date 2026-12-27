@@ -44,7 +44,29 @@ pub struct GlassStyle {
     pub backdrop: Backdrop,
     shadow: Option<CompositionNineGridBrush>,
     pub shadow_reach: f32,
+    /// Bright, thick edges that bend what is behind them.
+    liquid: bool,
+    scale: f32,
+    /// The colour of the capsule, if it is not black.
+    tone: Option<Color>,
 }
+
+/// How much of the chosen tint is left: liquid glass is clearer.
+pub fn tint(strength: f32, liquid: bool) -> f32 {
+    strength * if liquid { 0.54 } else { 1.0 }
+}
+/// The layers of a liquid edge from the outside in: how far inside the outline each begins, and by
+/// how much it shifts the picture behind it. In units of the interface.
+pub const BENDS: [(f32, f32); 4] = [(0.0, 20.0), (2.5, 12.0), (5.0, 6.0), (8.0, 0.0)];
+/// Light runs along a liquid rim: strong at the top left, weaker where it leaves at the bottom right.
+pub fn liquid_rim(dark: bool) -> [(f32, Color); 5] {
+    let k = if dark { 1.0 } else { 1.15 };
+    [(0.0, 0.78), (0.26, 0.20), (0.5, 0.10), (0.76, 0.20), (1.0, 0.52)].map(|(at, a)| (at, Color::WHITE.alpha(a * k)))
+}
+/// The glow inside the rim that makes the glass look thick: from top to bottom.
+pub const DEPTH: [f32; 3] = [0.17, 0.02, 0.09];
+/// Width of that glow.
+pub const THICK: f32 = 4.0;
 
 impl GlassStyle {
     pub fn new(gfx: &Rc<Gfx>, backdrop: Backdrop, scale: f32, strength: f32) -> Result<GlassStyle> {
@@ -58,18 +80,27 @@ impl GlassStyle {
         let nine = gfx.compositor.CreateNineGridBrush()?;
         nine.SetInsets(inset)?;
         nine.SetSource(layer.brush())?;
-        Ok(GlassStyle { backdrop, shadow: Some(nine), shadow_reach: reach })
+        Ok(GlassStyle { backdrop, shadow: Some(nine), shadow_reach: reach, liquid: false, scale, tone: None })
+    }
+    pub fn toned(self, tone: Option<Color>) -> Self {
+        Self { tone, ..self }
+    }
+    pub fn liquid(self, liquid: bool) -> Self {
+        Self { liquid, ..self }
     }
     /// Nine-grid corners are fixed. They cannot follow a capsule whose
     /// radius changes every frame, and darken the backdrop through clear bars.
     pub fn bar(&self, capsule: bool) -> Self {
-        Self { backdrop: if capsule { Backdrop::Island } else { self.backdrop.clone() }, shadow: None, shadow_reach: 0.0 }
+        Self { backdrop: if capsule { Backdrop::Island } else { self.backdrop.clone() }, shadow: None, shadow_reach: 0.0, liquid: self.liquid && !capsule, scale: self.scale, tone: None }
     }
 }
 
 /// The tint is clipped by the actual animated geometry. The rim sits half a
 /// physical pixel inside the same outline. Also used by the preview renderer.
-pub fn bar_colors(p: &Palette, capsule: bool) -> ([Color; 3], [Color; 3]) {
+pub fn bar_colors(p: &Palette, capsule: bool, tone: Option<Color>) -> ([Color; 3], [Color; 3]) {
+    if let Some(t) = tone.filter(|_| capsule) {
+        return ([t.mix(Color::WHITE, 0.035), t, t.mix(Color::BLACK, 0.12)], [Color::WHITE.alpha(0.24), Color::WHITE.alpha(0.16), Color::WHITE.alpha(0.13)]);
+    }
     if capsule {
         // Pure black like the real one. The hairline only sets it off from dark windows.
         return ([rgb(0x000000); 3], [Color::WHITE.alpha(0.17), Color::WHITE.alpha(0.15), Color::WHITE.alpha(0.13)]);
@@ -129,6 +160,10 @@ pub struct Glass {
     fade_until: Cell<Option<Instant>>,
     /// Blurs what other glass of the same window shows underneath.
     frost: RefCell<Option<SpriteVisual>>,
+    /// The parts only liquid glass has, inside the clip.
+    lens: RefCell<Vec<Visual>>,
+    /// What the capsule looked like last, to fade from there.
+    capsule: Cell<Option<([Color; 3], Option<Color>)>>,
 }
 
 const NAMES: [&HSTRING; 5] = [h!("px"), h!("py"), h!("w"), h!("h"), h!("r")];
@@ -208,6 +243,8 @@ impl Glass {
             lifted: Cell::new(0.0),
             fade_until: Cell::new(None),
             frost: RefCell::new(None),
+            lens: RefCell::new(vec![]),
+            capsule: Cell::new(None),
         })
     }
 
@@ -261,6 +298,7 @@ impl Glass {
             }
             f.SetIsVisible(live)?;
         }
+        self.bend(s, p)?;
         // The wallpaper is drawn as if the sprite were the whole screen.
         let expr = |e: &HSTRING| self.expr(e);
         if let Backdrop::Wallpaper(_) = s.backdrop {
@@ -283,11 +321,32 @@ impl Glass {
             Ok(b)
         };
         let (colors, rim) =
-            if s.shadow.is_none() { bar_colors(p, capsule) } else { ([p.tint.0, p.tint.0.mix(p.tint.1, 0.5), p.tint.1], [p.rim, p.rim.alpha(p.rim.a * 0.65), p.rim.alpha(p.rim.a * 0.3)]) };
-        self.tint.SetBrush(&gradient(colors, if s.shadow.is_none() { 0.36 } else { 0.5 })?)?;
+            if s.shadow.is_none() { bar_colors(p, capsule, s.tone) } else { ([p.tint.0, p.tint.0.mix(p.tint.1, 0.5), p.tint.1], [p.rim, p.rim.alpha(p.rim.a * 0.65), p.rim.alpha(p.rim.a * 0.3)]) };
+        let fill = gradient(colors, if s.shadow.is_none() { 0.36 } else { 0.5 })?;
+        let was = self.capsule.replace(capsule.then_some((colors, s.tone)));
+        if let Some((from, _)) = was.filter(|w| capsule && w.0 != colors) {
+            for ((stop, from), to) in fill.ColorStops()?.into_iter().zip(from).zip(colors) {
+                let a = c.CreateColorKeyFrameAnimation()?;
+                a.InsertKeyFrame(0.0, ui_color(from))?;
+                a.InsertKeyFrame(1.0, ui_color(to))?;
+                a.SetDuration(span(Duration::from_millis(320)))?;
+                stop.StartAnimation(h!("Color"), &a)?;
+            }
+        }
+        self.tint.SetBrush(&fill)?;
         let rim_shape = self.rim.Shapes()?.GetAt(0)?.cast::<CompositionSpriteShape>()?;
         rim_shape.SetStrokeThickness(1.0)?;
-        rim_shape.SetStrokeBrush(&gradient(rim, 0.5)?)?;
+        if s.liquid {
+            let b = c.CreateLinearGradientBrush()?;
+            b.SetStartPoint(Vector2 { X: 0.0, Y: 0.0 })?;
+            b.SetEndPoint(Vector2 { X: 1.0, Y: 1.0 })?;
+            for (at, col) in liquid_rim(p.dark) {
+                b.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(at, ui_color(col))?)?;
+            }
+            rim_shape.SetStrokeBrush(&b)?;
+        } else {
+            rim_shape.SetStrokeBrush(&gradient(rim, 0.5)?)?;
+        }
 
         self.shadow.SetIsVisible(s.shadow.is_some())?;
         if let Some(brush) = &s.shadow {
@@ -303,8 +362,71 @@ impl Glass {
         Ok(())
     }
 
+    /// Build what liquid glass has besides the usual, or take it away. The picture behind is there
+    /// several times, each a little further in and shifted less, so it curves towards the edge.
+    fn bend(&self, s: &GlassStyle, p: &Palette) -> Result<()> {
+        let c = &self.gfx.compositor;
+        let kids = self.tint.Parent()?.Children()?;
+        for v in self.lens.borrow_mut().drain(..) {
+            kids.Remove(&v)?;
+        }
+        if !s.liquid {
+            return Ok(());
+        }
+        let size = self.rim.Size()?;
+        let inside = |by: f32| -> Result<CompositionRoundedRectangleGeometry> {
+            let geo = c.CreateRoundedRectangleGeometry()?;
+            geo.StartAnimation(h!("Offset"), &self.expr(&HSTRING::from(format!("Vector2(g.px - g.w * g.ax + {by}, g.py - g.h * g.ay + {by})")))?)?;
+            geo.StartAnimation(h!("Size"), &self.expr(&HSTRING::from(format!("Vector2(Max(g.w - {0}, 0), Max(g.h - {0}, 0))", by * 2.0)))?)?;
+            geo.StartAnimation(h!("CornerRadius"), &self.expr(&HSTRING::from(format!("Vector2(Max(Min(g.r, g.h / 2) - {by}, 0), Max(Min(g.r, g.h / 2) - {by}, 0))")))?)?;
+            Ok(geo)
+        };
+        let mut lens = self.lens.borrow_mut();
+        if let Backdrop::Wallpaper(b) = &s.backdrop {
+            for (by, shift) in BENDS {
+                let (ring, wall) = (c.CreateContainerVisual()?, c.CreateSpriteVisual()?);
+                ring.SetSize(size)?;
+                ring.SetClip(&c.CreateGeometricClipWithGeometry(&inside(by * s.scale)?)?)?;
+                wall.SetSize(size)?;
+                wall.SetBrush(b)?;
+                if shift > 0.0 {
+                    let d = shift * s.scale * 2.0;
+                    wall.StartAnimation(h!("CenterPoint"), &self.expr(h!("Vector3(g.px + g.w * (0.5 - g.ax), g.py + g.h * (0.5 - g.ay), 0)"))?)?;
+                    wall.StartAnimation(h!("Scale"), &self.expr(&HSTRING::from(format!("Vector3(g.w / (g.w + {d}), g.h / (g.h + {d}), 1)")))?)?;
+                }
+                ring.Children()?.InsertAtTop(&wall)?;
+                kids.InsertBelow(&ring, &self.tint)?;
+                lens.push(ring.cast()?);
+            }
+        }
+        let glow = c.CreateShapeVisual()?;
+        glow.SetSize(size)?;
+        let thick = THICK * s.scale;
+        let shape = c.CreateSpriteShapeWithGeometry(&inside(thick / 2.0)?)?;
+        shape.SetStrokeThickness(thick)?;
+        let light = c.CreateLinearGradientBrush()?;
+        light.SetStartPoint(Vector2 { X: 0.0, Y: 0.0 })?;
+        light.SetEndPoint(Vector2 { X: 0.0, Y: 1.0 })?;
+        for (at, a) in [0.0, 0.5, 1.0].into_iter().zip(DEPTH) {
+            light.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(at, ui_color(Color::WHITE.alpha(a * if p.dark { 1.0 } else { 2.0 })))?)?;
+        }
+        shape.SetStrokeBrush(&light)?;
+        glow.Shapes()?.Append(&shape)?;
+        kids.InsertAbove(&glow, &self.tint)?;
+        lens.push(glow.cast()?);
+        Ok(())
+    }
+
     pub fn resize_overlay(&self, w: f32, h: f32) -> Result<()> {
         let s = Vector2 { X: w, Y: h };
+        for v in self.lens.borrow().iter() {
+            v.SetSize(s)?;
+            if let Ok(ring) = v.cast::<ContainerVisual>() {
+                for wall in ring.Children()? {
+                    wall.SetSize(s)?;
+                }
+            }
+        }
         self.rim.SetSize(s)?;
         self.content.Parent()?.cast::<Visual>()?.SetSize(s)
     }
@@ -364,6 +486,10 @@ impl Glass {
     }
     pub fn settled(&self, now: Instant) -> bool {
         self.values.borrow().iter().all(|v| v.settled(now))
+    }
+    /// The colour of the capsule, if it is one and not black.
+    pub fn tone(&self) -> Option<Color> {
+        self.capsule.get().and_then(|c| c.1)
     }
     pub fn visible(&self) -> bool {
         self.visible.get()
@@ -593,13 +719,14 @@ mod tests {
     fn bars_keep_the_user_tint_and_capsules_stay_opaque() {
         for dark in [true, false] {
             let p = Palette::new(dark, rgb(0x6366f1), 0.62);
-            let panel = GlassStyle { backdrop: Backdrop::Live, shadow: None, shadow_reach: 34.0 };
+            let panel = GlassStyle { backdrop: Backdrop::Live, shadow: None, shadow_reach: 34.0, liquid: true, scale: 1.0, tone: None };
             for capsule in [true, false] {
                 let bar = panel.bar(capsule);
                 assert!(bar.shadow.is_none());
                 assert_eq!(bar.shadow_reach, 0.0);
+                assert_eq!(bar.liquid, !capsule);
                 assert_eq!(matches!(bar.backdrop, Backdrop::Island), capsule);
-                let (tint, rim) = bar_colors(&p, capsule);
+                let (tint, rim) = bar_colors(&p, capsule, None);
                 assert!(rim[0].a > rim[1].a && rim[1].a > rim[2].a);
                 if capsule {
                     assert!(tint.iter().all(|c| c.a == 1.0 && c.contrast(Color::WHITE) > 10.0));
@@ -608,5 +735,31 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// The real compositor checks every formula, and nothing is shown for it.
+    #[test]
+    fn the_compositor_takes_liquid_glass() -> Result<()> {
+        use windows::Win32::System::WinRT::*;
+        let _queue = unsafe {
+            let _ = RoInitialize(RO_INIT_SINGLETHREADED);
+            CreateDispatcherQueueController(DispatcherQueueOptions { dwSize: size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_STA })?
+        };
+        let gfx = Gfx::new()?;
+        let p = Palette::new(true, rgb(0x6366f1), 0.4);
+        let wall = gfx.layer()?;
+        wall.paint(16.0, 9.0, 1.0, |p| p.fill(p.area(), 0.0, Color::WHITE))?;
+        let glass = Glass::new(&gfx, (1920.0, 1080.0))?;
+        for (backdrop, parts) in [(Backdrop::Wallpaper(wall.brush().cast()?), BENDS.len() + 1), (Backdrop::Live, 1), (Backdrop::Solid, 1)] {
+            let style = GlassStyle::new(&gfx, backdrop, 1.25, 1.0)?.liquid(true);
+            glass.style(&style.bar(false), &p)?;
+            assert_eq!(glass.lens.borrow().len(), parts);
+            glass.resize_overlay(1280.0, 720.0)?;
+            glass.style(&style.bar(true), &p)?;
+            assert!(glass.lens.borrow().is_empty());
+            glass.style(&style.bar(true).toned(Some(rgb(0x202024))), &p)?;
+            assert_eq!(glass.tone(), Some(rgb(0x202024)));
+        }
+        glass.move_to(Shape { rect: rect(10.0, 10.0, 300.0, 48.0), radius: 24.0 }, Some(Spring::new(20.0, 0.8)))
     }
 }

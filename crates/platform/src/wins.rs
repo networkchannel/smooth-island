@@ -185,6 +185,10 @@ pub fn pid(h: HWND) -> u32 {
     unsafe { GetWindowThreadProcessId(h, Some(&mut p)) };
     p
 }
+/// Whether a window fills its screen as far as the taskbar lets it.
+pub fn zoomed(h: isize) -> bool {
+    unsafe { IsZoomed(crate::util::hwnd(h)).as_bool() }
+}
 pub fn exists(h: isize) -> bool {
     unsafe { IsWindow(Some(hwnd(h))).as_bool() }
 }

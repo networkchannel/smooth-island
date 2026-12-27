@@ -29,6 +29,9 @@ pub fn load(key: &str, window: Option<isize>) -> Option<Pixels> {
     if key.starts_with("tray:") || key.is_empty() {
         return None;
     }
+    if let Some(p) = smooth_platform::phone::icon(key) {
+        return Some(p);
+    }
     let ext = std::path::Path::new(key).extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
     // An icon chosen by the user.
     if key.contains(":\\") && ["png", "jpg", "jpeg", "ico", "webp", "bmp"].contains(&ext.as_str()) {

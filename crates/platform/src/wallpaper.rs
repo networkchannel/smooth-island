@@ -67,12 +67,20 @@ fn crop(i: &Pixels, w: u32, h: u32) -> Pixels {
     let (sw, sh) = ((w as f32 / k) as u32, (h as f32 / k) as u32);
     let (x, y) = ((i.w - sw.min(i.w)) / 2, (i.h - sh.min(i.h)) / 2);
     let mut out = Vec::with_capacity((w * h * 4) as usize);
+    // Between the pixels, not the nearest one: fine lines would get steps.
+    let between = |v: u32, from: u32, all: u32| {
+        let at = (from as f32 + (v as f32 + 0.5) / k - 0.5).clamp(0.0, (all - 1) as f32);
+        (at as u32, (at as u32 + 1).min(all - 1), at.fract())
+    };
+    let columns: Vec<_> = (0..w).map(|c| between(c, x, i.w)).collect();
     for r in 0..h {
-        let sy = (y + (r as f32 / k) as u32).min(i.h - 1);
-        for c in 0..w {
-            let sx = (x + (c as f32 / k) as u32).min(i.w - 1);
-            let at = ((sy * i.w + sx) * 4) as usize;
-            out.extend_from_slice(&i.bgra[at..at + 4]);
+        let (y0, y1, fy) = between(r, y, i.h);
+        for (x0, x1, fx) in &columns {
+            let px = |x: u32, y: u32, n: usize| i.bgra[((y * i.w + x) * 4) as usize + n] as f32;
+            for n in 0..4 {
+                let (up, down) = (px(*x0, y0, n) * (1.0 - fx) + px(*x1, y0, n) * fx, px(*x0, y1, n) * (1.0 - fx) + px(*x1, y1, n) * fx);
+                out.push((up * (1.0 - fy) + down * fy + 0.5) as u8);
+            }
         }
     }
     Pixels { w, h, bgra: out }
@@ -114,4 +122,18 @@ pub fn choices(max: usize) -> Vec<String> {
     }
     out.truncate(max);
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn cropping_keeps_the_middle_and_blends() {
+        // Four columns, dark to light, and one row more than is needed above and below.
+        let row: Vec<u8> = [0u8, 80, 160, 240].iter().flat_map(|v| [*v, *v, *v, 255]).collect();
+        let i = Pixels { w: 4, h: 4, bgra: row.repeat(4) };
+        assert_eq!(crop(&i, 4, 2).bgra, row.repeat(2));
+        assert_eq!(crop(&i, 2, 2).bgra, [40, 40, 40, 255, 200, 200, 200, 255].repeat(2));
+        assert_eq!(crop(&i, 8, 8).bgra.len(), 256);
+    }
 }

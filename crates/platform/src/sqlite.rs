@@ -52,6 +52,27 @@ impl Db {
         }
     }
 }
+impl Db {
+    /// The first value of the first row, byte by byte.
+    pub fn blob(&self, sql: &CStr) -> Option<Vec<u8>> {
+        let mut st = null_mut();
+        unsafe {
+            if sqlite3_prepare_v2(self.0, sql.as_ptr(), -1, &mut st, null_mut()) != 0 {
+                return None;
+            }
+            let out = (sqlite3_step(st) == ROW).then(|| {
+                let (p, n) = (sqlite3_column_blob(st, 0) as *const u8, sqlite3_column_bytes(st, 0));
+                if p.is_null() || n <= 0 {
+                    vec![]
+                } else {
+                    std::slice::from_raw_parts(p, n as usize).to_vec()
+                }
+            });
+            sqlite3_finalize(st);
+            out.filter(|v| !v.is_empty())
+        }
+    }
+}
 impl Drop for Db {
     fn drop(&mut self) {
         unsafe { sqlite3_close(self.0) };
@@ -73,6 +94,8 @@ mod tests {
     fn values_come_as_text() {
         let db = Db::open(Path::new(":memory:")).unwrap();
         assert_eq!(db.rows(c"SELECT 'zażółć', ?1 + 1, NULL UNION ALL SELECT x'41', 2.5, ''", 41).unwrap(), [["zażółć", "42", ""], ["A", "2.5", ""]]);
+        assert_eq!(db.blob(c"SELECT x'ff00d8'"), Some(vec![0xff, 0, 0xd8]));
+        assert!(db.blob(c"SELECT NULL").is_none() && db.blob(c"SELECT 1 WHERE 0").is_none());
         assert!(db.rows(c"SELECT x FROM nothing", 0).is_none());
         assert!(Db::open(Path::new(r"C:\no\such.db")).is_none());
     }

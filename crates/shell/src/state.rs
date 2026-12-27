@@ -187,6 +187,8 @@ pub enum Act {
     Agent(String),
     NoteDismiss(u32),
     NotesClear,
+    /// The home panel with the notifications in front.
+    Notes,
     CopyCode,
     Day(Date),
     Month,
@@ -220,6 +222,7 @@ pub enum Act {
     Persistence(bool),
     RestartSmooth,
     ClaudeSetup,
+    ClaudeSignIn,
     /// Ask for a new version now.
     LookForUpdate,
     Update,
@@ -357,6 +360,10 @@ pub enum IslandMode {
 #[derive(Default)]
 pub struct IslandContext {
     pub mode: IslandMode,
+    /// How wide it may be there; None for as wide as it likes.
+    pub room: Option<f32>,
+    /// Its colour, where black would not be seen.
+    pub tone: Option<Color>,
     relax: Option<(IslandMode, Instant)>,
     pub peek: bool,
     dwell: Option<(f32, f32, Instant)>,
@@ -374,7 +381,7 @@ impl IslandContext {
         }
         self.relax = None;
         if next != self.mode {
-            *self = Self { mode: next, ..Default::default() };
+            *self = Self { mode: next, room: self.room, tone: self.tone, ..Default::default() };
         }
         None
     }
@@ -454,11 +461,12 @@ pub struct State {
 
     pub stats: os::stats::Stats,
     pub cpu: VecDeque<f32>,
+    pub gpu: VecDeque<f32>,
     pub traffic: VecDeque<(f32, f32)>,
     pub top: Vec<os::stats::Process>,
 
     pub notes: Vec<os::notify::Note>,
-    pub notes_denied: bool,
+    pub notes_access: os::notify::Access,
     pub toast: Option<Toast>,
     /// The threads of T3 Code, once they are known.
     pub agents: Option<Vec<Agent>>,
@@ -549,10 +557,11 @@ impl State {
             in_use: Default::default(),
             stats: Default::default(),
             cpu: Default::default(),
+            gpu: Default::default(),
             traffic: Default::default(),
             top: vec![],
             notes: vec![],
-            notes_denied: false,
+            notes_access: Default::default(),
             toast: None,
             code: None,
             shot: None,
@@ -748,6 +757,13 @@ impl State {
         } else {
             Pill::Idle
         }
+    }
+    /// The program of a service with limits. The one of Codex goes by the name ChatGPT.
+    pub fn maker_app(&self, maker: &str) -> Option<&os::apps::App> {
+        let find = |f: &dyn Fn(&os::apps::App) -> bool| self.apps.iter().find(|a| f(a));
+        find(&|a| a.name.eq_ignore_ascii_case(maker))
+            .or_else(|| find(&|a| a.name.starts_with(maker)))
+            .or_else(|| find(&|a| maker == "Codex" && a.id.starts_with("OpenAI.Codex_")))
     }
     /// T3 Code, if it is installed.
     pub fn t3(&self) -> Option<&os::apps::App> {

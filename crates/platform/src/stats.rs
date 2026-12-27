@@ -1,4 +1,5 @@
-//! Processor, memory, disks, network traffic. Read only while something shows them.
+//! Processor, graphics card, memory, disks, network traffic. Read only while something shows them.
+use std::collections::HashMap;
 use std::time::Instant;
 use windows::core::*;
 use windows::Win32::Foundation::*;
@@ -6,6 +7,7 @@ use windows::Win32::NetworkManagement::IpHelper::*;
 use windows::Win32::Storage::FileSystem::*;
 use windows::Win32::System::Diagnostics::ToolHelp::*;
 use windows::Win32::System::Ioctl::*;
+use windows::Win32::System::Performance::*;
 use windows::Win32::System::ProcessStatus::*;
 use windows::Win32::System::SystemInformation::*;
 use windows::Win32::System::Threading::*;
@@ -24,6 +26,8 @@ pub struct Disk {
 pub struct Stats {
     /// 0–1.
     pub cpu: f32,
+    /// The busiest graphics card, 0–1. `None` when Windows does not say.
+    pub gpu: Option<f32>,
     pub mem_used: u64,
     pub mem_total: u64,
     pub disks: Vec<Disk>,
@@ -35,17 +39,114 @@ pub struct Stats {
 pub struct Process {
     pub exe: String,
     pub cpu: f32,
+    pub gpu: f32,
     pub memory: u64,
+}
+/// What the hungriest programs are hungry for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum By {
+    Cpu,
+    Gpu,
+    Memory,
 }
 
 #[derive(Default)]
 pub struct Sampler {
     cpu: (u64, u64),
+    gpu: Graphics,
     net: Option<(u64, u64, Instant)>,
     /// Idle time and clock of each drive, by its number.
-    drives: std::collections::HashMap<u32, (i64, i64)>,
-    per_process: std::collections::HashMap<u32, u64>,
+    drives: HashMap<u32, (i64, i64)>,
+    per_process: HashMap<u32, u64>,
     process_total: u64,
+}
+
+/// The counters of the graphics cards that Task Manager reads as well.
+#[derive(Default)]
+enum Graphics {
+    #[default]
+    Unasked,
+    Missing,
+    Open {
+        query: PDH_HQUERY,
+        counter: PDH_HCOUNTER,
+        /// How busy each process keeps a card.
+        by_process: HashMap<u32, f32>,
+    },
+}
+impl Drop for Graphics {
+    fn drop(&mut self) {
+        if let Graphics::Open { query, .. } = self {
+            unsafe { PdhCloseQuery(*query) };
+        }
+    }
+}
+impl Graphics {
+    fn open() -> Graphics {
+        unsafe {
+            let (mut query, mut counter) = Default::default();
+            if PdhOpenQueryW(None, 0, &mut query) != 0 {
+                return Graphics::Missing;
+            }
+            // The English name, whatever Windows speaks.
+            if PdhAddEnglishCounterW(query, w!(r"\GPU Engine(*)\Utilization Percentage"), 0, &mut counter) != 0 {
+                PdhCloseQuery(query);
+                return Graphics::Missing;
+            }
+            // The first look only gives something to compare with.
+            PdhCollectQueryData(query);
+            Graphics::Open { query, counter, by_process: HashMap::new() }
+        }
+    }
+    fn sample(&mut self) -> Option<f32> {
+        if matches!(self, Graphics::Unasked) {
+            *self = Graphics::open();
+            return matches!(self, Graphics::Open { .. }).then_some(0.0);
+        }
+        let Graphics::Open { query, counter, by_process } = self else { return None };
+        let mut used: Vec<(String, f32)> = vec![];
+        unsafe {
+            if PdhCollectQueryData(*query) != 0 {
+                return None;
+            }
+            let (mut size, mut n) = (0u32, 0u32);
+            let _ = PdhGetFormattedCounterArrayW(*counter, PDH_FMT_DOUBLE, &mut size, &mut n, None);
+            // The names lie behind the items, in the same piece of memory.
+            let each = size_of::<PDH_FMT_COUNTERVALUE_ITEM_W>();
+            let mut v = vec![PDH_FMT_COUNTERVALUE_ITEM_W::default(); (size as usize).div_ceil(each)];
+            if size > 0 && PdhGetFormattedCounterArrayW(*counter, PDH_FMT_DOUBLE, &mut size, &mut n, Some(v.as_mut_ptr())) == 0 {
+                for i in &v[..(n as usize).min(v.len())] {
+                    let share = i.FmtValue.Anonymous.doubleValue as f32 / 100.0;
+                    if i.FmtValue.CStatus <= PDH_CSTATUS_NEW_DATA && share > 0.0 {
+                        used.push((i.szName.to_string().unwrap_or_default(), share));
+                    }
+                }
+            }
+        }
+        let (all, each) = engines(&used);
+        *by_process = each;
+        Some(all)
+    }
+    fn of(&self, pid: u32) -> f32 {
+        match self {
+            Graphics::Open { by_process, .. } => by_process.get(&pid).copied().unwrap_or(0.0),
+            _ => 0.0,
+        }
+    }
+}
+/// A card has engines for drawing, copying, video and so on, which work side by side. It is as busy
+/// as the busiest of them, and so is it with a process. From names such as
+/// `pid_1234_luid_0x00000000_0x0000D6F5_phys_0_eng_0_engtype_3D`.
+fn engines(used: &[(String, f32)]) -> (f32, HashMap<u32, f32>) {
+    let (mut all, mut each) = (HashMap::<&str, f32>::new(), HashMap::<u32, f32>::new());
+    for (name, share) in used {
+        let Some((pid, engine)) = name.strip_prefix("pid_").and_then(|n| n.split_once('_')) else { continue };
+        let Ok(pid) = pid.parse() else { continue };
+        *all.entry(engine).or_default() += share;
+        let most = each.entry(pid).or_default();
+        *most = most.max(*share);
+    }
+    (all.into_values().fold(0.0, f32::max).min(1.0), each)
 }
 
 fn ft(t: FILETIME) -> u64 {
@@ -80,12 +181,12 @@ impl Sampler {
         self.net = Some((rx, tx, now));
         let mut disks = disks();
         self.activity(&mut disks);
-        Stats { cpu: if first || dt == 0 { 0.0 } else { 1.0 - di as f32 / dt as f32 }, mem_used: m.ullTotalPhys - m.ullAvailPhys, mem_total: m.ullTotalPhys, disks, down, up }
+        Stats { cpu: if first || dt == 0 { 0.0 } else { 1.0 - di as f32 / dt as f32 }, gpu: self.gpu.sample(), mem_used: m.ullTotalPhys - m.ullAvailPhys, mem_total: m.ullTotalPhys, disks, down, up }
     }
 
     /// Partitions of one drive share its activity, as in Task Manager.
     fn activity(&mut self, disks: &mut [Disk]) {
-        let mut seen = std::collections::HashMap::new();
+        let mut seen = HashMap::new();
         for d in disks {
             let Some(n) = drive(d.letter) else { continue };
             let Some(now) = seen.get(&n).copied().or_else(|| drive_times(n)) else { continue };
@@ -96,9 +197,9 @@ impl Sampler {
     }
 
     /// The hungriest programs, processes of one program added together.
-    pub fn top(&mut self, n: usize, by_memory: bool) -> Vec<Process> {
+    pub fn top(&mut self, n: usize, by: By) -> Vec<Process> {
         let mut out: Vec<Process> = vec![];
-        let mut seen = std::collections::HashMap::new();
+        let mut seen = HashMap::new();
         let (_, total) = cpu_times();
         let dt = total.saturating_sub(self.process_total).max(1);
         unsafe {
@@ -117,14 +218,16 @@ impl Sampler {
                     let _ = CloseHandle(p);
                     let used = ft(k) + ft(u);
                     let cpu = self.per_process.get(&pid).map_or(0.0, |old| used.saturating_sub(*old) as f32 / dt as f32);
+                    let gpu = self.gpu.of(pid);
                     seen.insert(pid, used);
                     if !exe.is_empty() {
                         match out.iter_mut().find(|o| o.exe == exe) {
                             Some(o) => {
                                 o.cpu += cpu;
+                                o.gpu += gpu;
                                 o.memory += c.PrivateUsage as u64;
                             }
-                            None => out.push(Process { exe, cpu, memory: c.PrivateUsage as u64 }),
+                            None => out.push(Process { exe, cpu, gpu, memory: c.PrivateUsage as u64 }),
                         }
                     }
                 }
@@ -134,10 +237,10 @@ impl Sampler {
         }
         self.per_process = seen;
         self.process_total = total;
-        if by_memory {
-            out.sort_by_key(|p| std::cmp::Reverse(p.memory));
-        } else {
-            out.sort_by(|a, b| b.cpu.total_cmp(&a.cpu).then(b.memory.cmp(&a.memory)));
+        match by {
+            By::Memory => out.sort_by_key(|p| std::cmp::Reverse(p.memory)),
+            By::Cpu => out.sort_by(|a, b| b.cpu.total_cmp(&a.cpu).then(b.memory.cmp(&a.memory))),
+            By::Gpu => out.sort_by(|a, b| b.gpu.total_cmp(&a.gpu).then(b.memory.cmp(&a.memory))),
         }
         out.truncate(n);
         out
@@ -209,6 +312,16 @@ pub fn disks() -> Vec<Disk> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_card_is_as_busy_as_its_busiest_engine() {
+        let used = [("pid_10_luid_0x0_0x1_phys_0_eng_0_engtype_3D", 0.3), ("pid_20_luid_0x0_0x1_phys_0_eng_0_engtype_3D", 0.2), ("pid_10_luid_0x0_0x1_phys_0_eng_3_engtype_VideoDecode", 0.4), ("pid_20_luid_0x0_0x2_phys_0_eng_0_engtype_3D", 0.1), ("_Total", 0.9)];
+        let (all, each) = engines(&used.map(|(n, v)| (n.to_string(), v)));
+        assert_eq!(all, 0.5);
+        assert_eq!((each[&10], each[&20], each.len()), (0.4, 0.2, 2));
+        assert_eq!(engines(&[]).0, 0.0);
+        // Rounding may add up to a little more than everything.
+        assert_eq!(engines(&[("pid_1_a".into(), 0.7), ("pid_2_a".into(), 0.4)]).0, 1.0);
+    }
     #[test]
     fn activity_is_the_time_not_idle() {
         assert_eq!(busy((0, 0), (75, 100)), 0.25);

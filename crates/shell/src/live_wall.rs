@@ -1,10 +1,11 @@
-//! GPU-driven animated Liquid Glass wallpaper layer placed behind desktop icons.
-//!
-//! Uses `Windows.UI.Composition` forever-looping keyframe animations so once created it costs
-//! zero CPU and pauses completely when a fullscreen window covers the screen or the display is off.
-use smooth_compose::glass::span;
-use smooth_compose::{Bitmap, Gfx, Layer};
+//! The moving wallpaper behind the icons of the desktop, and the clock on it. The movement is in
+//! `smooth_compose::flow`; it stops while nobody can see the desktop.
+use smooth_compose::flow::Flow;
+use smooth_compose::glass::{fade, ui_color};
+use smooth_compose::{Align, Gfx, Layer, TextStyle};
 use smooth_core::color::Color;
+use smooth_core::rect;
+use smooth_platform::image::Pixels;
 use std::rc::Rc;
 use std::time::Duration;
 use windows::core::*;
@@ -21,8 +22,12 @@ pub struct LiveWall {
     parent: isize,
     defview: isize,
     root: ContainerVisual,
+    flow: Flow,
+    clock: Option<Clock>,
+    /// The picture it was made of, and the desktop it covers.
+    picture: Rc<Pixels>,
+    area: (i32, i32, i32, i32),
     _target: DesktopWindowTarget,
-    _layers: Vec<Layer>,
     paused: bool,
 }
 
@@ -86,140 +91,135 @@ fn desktop_anchor() -> Option<(HWND, HWND)> {
     }
 }
 
-fn orb_pixels(size: u32, col: Color) -> Vec<u8> {
-    let half = size as f32 / 2.0;
-    let mut out = Vec::with_capacity((size * size * 4) as usize);
-    for y in 0..size {
-        for x in 0..size {
-            let dx = (x as f32 + 0.5 - half) / half;
-            let dy = (y as f32 + 0.5 - half) / half;
-            let d = (dx * dx + dy * dy).sqrt().min(1.0);
-            let falloff = (1.0 - d).powf(2.4);
-            let a = (falloff * col.a).clamp(0.0, 1.0);
-            // Premultiplied BGRA
-            let pm = |v: f32| (v.clamp(0.0, 1.0) * a * 255.0).round() as u8;
-            out.extend_from_slice(&[pm(col.b), pm(col.g), pm(col.r), (a * 255.0).round() as u8]);
+/// What the clock says: the day above, the time large below.
+#[derive(Clone, PartialEq)]
+pub struct Face {
+    pub day: String,
+    pub time: String,
+    /// The middle of the screen it is on, its upper edge, and its scale.
+    pub at: (f32, f32),
+    pub scale: f32,
+}
+struct Clock {
+    face: Face,
+    visual: SpriteVisual,
+    text: Layer,
+}
+impl Clock {
+    const SIZE: (f32, f32) = (620.0, 220.0);
+    fn new(gfx: &Rc<Gfx>, face: &Face) -> Result<Clock> {
+        let c = &gfx.compositor;
+        let text = gfx.layer()?;
+        // Glass that is lit from above.
+        let g = c.CreateLinearGradientBrush()?;
+        g.SetStartPoint(Vector2 { X: 0.5, Y: 0.0 })?;
+        g.SetEndPoint(Vector2 { X: 0.5, Y: 1.0 })?;
+        for (at, a) in [(0.0, 0.96), (0.45, 0.94), (0.9, 0.62)] {
+            g.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(at, ui_color(Color::WHITE.alpha(a)))?)?;
         }
+        let b = c.CreateMaskBrush()?;
+        b.SetSource(&g)?;
+        b.SetMask(text.brush())?;
+        let visual = c.CreateSpriteVisual()?;
+        visual.SetBrush(&b)?;
+        let shade = c.CreateDropShadow()?;
+        shade.SetMask(text.brush())?;
+        shade.SetColor(ui_color(Color { r: 0.0, g: 0.0, b: 0.10, a: 1.0 }))?;
+        shade.SetOpacity(0.34)?;
+        shade.SetBlurRadius(26.0 * face.scale)?;
+        shade.SetOffset(Vector3 { X: 0.0, Y: 3.0 * face.scale, Z: 0.0 })?;
+        visual.SetShadow(&shade)?;
+        let mut clock = Clock { face: face.clone(), visual, text };
+        clock.paint()?;
+        Ok(clock)
     }
-    out
+    fn show(&mut self, face: &Face) -> Result<()> {
+        if self.face == *face && !self.text.stale() {
+            return Ok(());
+        }
+        self.face = face.clone();
+        self.paint()
+    }
+    fn paint(&mut self) -> Result<()> {
+        let (f, (w, h)) = (&self.face, Self::SIZE);
+        self.text.paint(w, h, f.scale, |p| {
+            let style = |size, weight| TextStyle { size, weight, align: Align::Center, color: Color::WHITE, wrap: false };
+            p.text(&f.day, rect(0.0, 4.0, w, 36.0), style(23.0, 600));
+            p.text(&f.time, rect(0.0, 34.0, w, 170.0), style(138.0, 600));
+        })?;
+        self.visual.SetSize(Vector2 { X: w * f.scale, Y: h * f.scale })?;
+        self.visual.SetOffset(Vector3 { X: (f.at.0 - w * f.scale / 2.0).round(), Y: (f.at.1 + 92.0 * f.scale).round(), Z: 0.0 })
+    }
 }
 
-fn vignette_pixels(w: u32, h: u32) -> Vec<u8> {
-    let mut out = Vec::with_capacity((w * h * 4) as usize);
-    for y in 0..h {
-        let t = 1.0 - (y as f32 / h.max(1) as f32);
-        let a = (t * t * 0.58).clamp(0.0, 1.0);
-        let ab = (a * 255.0).round() as u8;
-        for _ in 0..w {
-            out.extend_from_slice(&[0, 0, 0, ab]);
-        }
-    }
-    out
-}
-
-fn loop_scalar(c: &Compositor, v: &impl Interface, prop: &HSTRING, from: f32, to: f32, secs: u64) -> Result<()> {
-    let v: Visual = v.cast()?;
-    let a = c.CreateScalarKeyFrameAnimation()?;
-    let ease = c.CreateCubicBezierEasingFunction(Vector2 { X: 0.42, Y: 0.0 }, Vector2 { X: 0.58, Y: 1.0 })?;
-    a.InsertKeyFrame(0.0, from)?;
-    a.InsertKeyFrameWithEasingFunction(0.5, to, &ease)?;
-    a.InsertKeyFrameWithEasingFunction(1.0, from, &ease)?;
-    a.SetDuration(span(Duration::from_secs(secs)))?;
-    a.SetIterationBehavior(AnimationIterationBehavior::Forever)?;
-    v.StartAnimation(prop, &a)
+/// The whole desktop, over all screens.
+pub fn area() -> (i32, i32, i32, i32) {
+    unsafe { (GetSystemMetrics(SM_XVIRTUALSCREEN), GetSystemMetrics(SM_YVIRTUALSCREEN), GetSystemMetrics(SM_CXVIRTUALSCREEN), GetSystemMetrics(SM_CYVIRTUALSCREEN)) }
 }
 
 impl LiveWall {
-    pub fn new(gfx: &Rc<Gfx>, wall: &Bitmap, accent: Color) -> Option<Self> {
-        let res = Self::try_new(gfx, wall, accent);
-        res.ok()
+    pub fn new(gfx: &Rc<Gfx>, picture: &Rc<Pixels>) -> Option<Self> {
+        Self::try_new(gfx, picture).ok()
+    }
+    /// Whether it still shows this picture on this desktop. Its window goes when Explorer does.
+    pub fn is(&self, picture: &Rc<Pixels>) -> bool {
+        Rc::ptr_eq(&self.picture, picture) && self.area == area() && unsafe { IsWindow(Some(HWND(self.hwnd as _))) }.as_bool()
+    }
+    pub fn clock(&mut self, gfx: &Rc<Gfx>, face: Option<Face>) {
+        let done = match (face, &mut self.clock) {
+            (Some(f), Some(c)) => c.show(&f),
+            (Some(f), None) => Clock::new(gfx, &f).and_then(|c| {
+                self.root.Children()?.InsertAtTop(&c.visual)?;
+                fade(&c.visual, Some(0.0), 1.0, Duration::from_millis(700), Duration::ZERO)?;
+                self.clock = Some(c);
+                Ok(())
+            }),
+            (None, c) => c.take().map_or(Ok(()), |c| self.root.Children().and_then(|k| k.Remove(&c.visual))),
+        };
+        if done.is_err() {
+            self.clock = None;
+        }
     }
 
-    fn try_new(gfx: &Rc<Gfx>, wall: &Bitmap, accent: Color) -> Result<Self> {
+    fn try_new(gfx: &Rc<Gfx>, picture: &Rc<Pixels>) -> Result<Self> {
         ensure_class()?;
         let (parent, defview) = desktop_anchor().ok_or_else(|| Error::from_hresult(E_FAIL))?;
-        let (vx, vy, vw, vh) = unsafe { (GetSystemMetrics(SM_XVIRTUALSCREEN), GetSystemMetrics(SM_YVIRTUALSCREEN), GetSystemMetrics(SM_CXVIRTUALSCREEN), GetSystemMetrics(SM_CYVIRTUALSCREEN)) };
+        let area = area();
+        let (vx, vy, vw, vh) = area;
         if vw <= 0 || vh <= 0 {
             return Err(Error::from_hresult(E_FAIL));
         }
         let hi = unsafe { GetModuleHandleW(None)? };
         let ex = WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT;
         let hwnd = unsafe { CreateWindowExW(ex, w!("SmoothWallpaper"), w!("SmoothWallpaper"), WS_POPUP, vx, vy, vw, vh, None, None, Some(hi.into()), None)? };
-        let setup = (|| -> Result<(ContainerVisual, DesktopWindowTarget, Vec<Layer>)> {
+        let setup = (|| -> Result<(ContainerVisual, DesktopWindowTarget, Flow)> {
             let c = &gfx.compositor;
             // Create composition target BEFORE reparenting so DWM binds the visual tree cleanly.
             let target = unsafe { c.cast::<ICompositorDesktopInterop>()?.CreateDesktopWindowTarget(hwnd, false)? };
             let root = c.CreateContainerVisual()?;
             root.SetSize(Vector2 { X: vw as f32, Y: vh as f32 })?;
             target.SetRoot(&root)?;
-
-            let mut layers = Vec::with_capacity(5);
-            // 1. Base wallpaper at full desktop resolution with subtle Ken Burns breathing
-            let full = smooth_platform::wallpaper::pixels(&smooth_platform::wallpaper::current(vx + vw / 2, vy + vh / 2), vw.min(3840) as u32, vh.min(2160) as u32);
-            let full_bmp = Bitmap::new(full.w, full.h, full.bgra);
-            let wall_ref = if full_bmp.w >= wall.w { &full_bmp } else { wall };
-            let base_layer = gfx.layer()?;
-            base_layer.paint(wall_ref.w as f32, wall_ref.h as f32, 1.0, |p| p.image(wall_ref, p.area(), 0.0, 1.0))?;
-            base_layer.stretch()?;
-            let bg = c.CreateSpriteVisual()?;
-            bg.SetBrush(base_layer.brush())?;
-            bg.SetSize(Vector2 { X: vw as f32, Y: vh as f32 })?;
-            bg.SetCenterPoint(Vector3 { X: vw as f32 * 0.5, Y: vh as f32 * 0.5, Z: 0.0 })?;
-            root.Children()?.InsertAtTop(&bg)?;
-            loop_scalar(c, &bg, h!("Scale.X"), 1.03, 1.085, 26)?;
-            loop_scalar(c, &bg, h!("Scale.Y"), 1.03, 1.085, 26)?;
-            loop_scalar(c, &bg, h!("Offset.X"), -14.0, 14.0, 34)?;
-            loop_scalar(c, &bg, h!("Offset.Y"), -8.0, 8.0, 42)?;
-            layers.push(base_layer);
-
-            // 2. Three soft drifting Liquid Glass radial light orbs
-            let specs = [
-                (Color { r: 0.14, g: 0.42, b: 0.98, a: 0.90 }, vw as f32 * 0.62, -vw as f32 * 0.08, -vh as f32 * 0.14, vw as f32 * 0.06, vh as f32 * 0.04, 19u64, 0.14f32, 0.30f32),
-                (Color { r: 0.12, g: 0.78, b: 0.96, a: 0.85 }, vw as f32 * 0.54, vw as f32 * 0.54, vh as f32 * 0.46, vw as f32 * 0.42, vh as f32 * 0.32, 25u64, 0.12f32, 0.28f32),
-                (Color { r: accent.r, g: accent.g, b: accent.b, a: 0.88 }, vw as f32 * 0.58, vw as f32 * 0.22, vh as f32 * 0.30, vw as f32 * 0.36, vh as f32 * 0.18, 31u64, 0.14f32, 0.32f32),
-            ];
-            let n = 192u32;
-            for (col, dia, x0, y0, x1, y1, dur, o0, o1) in specs {
-                let px = orb_pixels(n, col);
-                let l = gfx.layer()?;
-                l.paint(n as f32, n as f32, 1.0, |p| p.raw(n, n, &px))?;
-                l.stretch()?;
-                let v = c.CreateSpriteVisual()?;
-                v.SetBrush(l.brush())?;
-                v.SetSize(Vector2 { X: dia, Y: dia })?;
-                v.SetOpacity(o0)?;
-                root.Children()?.InsertAtTop(&v)?;
-                loop_scalar(c, &v, h!("Offset.X"), x0, x1, dur)?;
-                loop_scalar(c, &v, h!("Offset.Y"), y0, y1, dur + 7)?;
-                loop_scalar(c, &v, h!("Opacity"), o0, o1, dur - 4)?;
-                layers.push(l);
-            }
-
-            // 3. Soft OLED top vignette to frame the Dynamic Island
-            let vh_top = 128u32;
-            let vig_px = vignette_pixels(4, vh_top);
-            let vig_layer = gfx.layer()?;
-            vig_layer.paint(4.0, vh_top as f32, 1.0, |p| p.raw(4, vh_top, &vig_px))?;
-            vig_layer.stretch()?;
-            let vig = c.CreateSpriteVisual()?;
-            vig.SetBrush(vig_layer.brush())?;
-            vig.SetSize(Vector2 { X: vw as f32, Y: vh_top as f32 })?;
-            root.Children()?.InsertAtTop(&vig)?;
-            layers.push(vig_layer);
+            let flow = Flow::new(gfx, &picture.bgra, (picture.w, picture.h), area)?;
+            let v = c.CreateSpriteVisual()?;
+            v.SetBrush(&c.CreateSurfaceBrushWithSurface(&flow.surface)?)?;
+            v.SetSize(Vector2 { X: vw as f32, Y: vh as f32 })?;
+            root.Children()?.InsertAtTop(&v)?;
 
             // Attach strictly behind desktop icons (SHELLDLL_DefView) as a real WS_CHILD.
             // Keeping WS_POPUP lets Windows raise it above SHELLDLL_DefView on ShowWindow, hiding desktop icons.
+            // It is a child before it gets its parent: as a popup it would come to the front there, and
+            // the settings, which close when something else does, would be gone after every change.
             unsafe {
-                let _ = SetParent(hwnd, Some(parent));
                 let cur = GetWindowLongW(hwnd, GWL_STYLE) as u32;
                 let next = (cur & !WS_POPUP.0) | WS_CHILD.0 | WS_CLIPSIBLINGS.0;
                 let _ = SetWindowLongW(hwnd, GWL_STYLE, next as i32);
+                let _ = SetParent(hwnd, Some(parent));
                 let _ = SetWindowPos(hwnd, Some(defview), 0, 0, vw, vh, SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_FRAMECHANGED);
             }
-            Ok((root, target, layers))
+            Ok((root, target, flow))
         })();
         match setup {
-            Ok((root, target, layers)) => Ok(Self { hwnd: hwnd.0 as isize, parent: parent.0 as isize, defview: defview.0 as isize, root, _target: target, _layers: layers, paused: false }),
+            Ok((root, target, flow)) => Ok(Self { hwnd: hwnd.0 as isize, parent: parent.0 as isize, defview: defview.0 as isize, root, flow, clock: None, picture: picture.clone(), area, _target: target, paused: false }),
             Err(e) => {
                 unsafe {
                     let _ = DestroyWindow(hwnd);
@@ -269,6 +269,7 @@ impl LiveWall {
             return;
         }
         self.paused = paused;
+        self.flow.rest(paused);
         let _ = self.root.SetIsVisible(!paused);
         if paused {
             unsafe {

@@ -98,12 +98,12 @@ fn main() {
             "stats" => {
                 let mut s = stats::Sampler::default();
                 s.sample();
-                s.top(5, false);
+                s.top(5, stats::By::Gpu);
                 wait(500);
                 let t = Instant::now();
                 println!("{:?} in {:?}", s.sample(), t.elapsed());
                 let t = Instant::now();
-                println!("{:#?} in {:?}", s.top(4, false), t.elapsed());
+                println!("{:#?} in {:?}", s.top(4, stats::By::Gpu), t.elapsed());
             }
             "clip" => println!(
                 "{}",
@@ -117,7 +117,7 @@ fn main() {
             ),
             "notes" => {
                 let _tx = notify::start(std::sync::Arc::new(|e| match e {
-                    notify::Event::Denied => println!("denied"),
+                    notify::Event::Access(a) => println!("access {a:?}"),
                     notify::Event::All(v, new) => println!("{} notes from {:?}, new {new:?}", v.len(), v.iter().map(|n| &n.app).collect::<Vec<_>>()),
                 }));
                 wait(2500);

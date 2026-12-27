@@ -26,10 +26,19 @@ pub struct Note {
 }
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
-    /// Windows does not let us read them.
-    Denied,
+    /// Whether there are any, and whether we may read them.
+    Access(Access),
     /// Everything there is, and which of it is new.
     All(Vec<Note>, Vec<u32>),
+}
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Access {
+    #[default]
+    Open,
+    /// Windows shows none at all, from any program.
+    Off,
+    /// Windows does not let us read them.
+    Denied,
 }
 #[derive(Clone, Copy, Debug)]
 pub enum Cmd {
@@ -93,11 +102,22 @@ fn ask(n: &UserNotification) -> Result<Note> {
 pub fn start(post: Post<Event>) -> Sender<Cmd> {
     let (tx, rx) = channel();
     crate::util::thread("notifications", move || {
-        let Ok(l) = UserNotificationListener::Current() else { return post(Event::Denied) };
+        let Ok(l) = UserNotificationListener::Current() else { return post(Event::Access(Access::Denied)) };
         let allowed = |s: Result<UserNotificationListenerAccessStatus>| s.is_ok_and(|s| s == UserNotificationListenerAccessStatus::Allowed);
         if !allowed(l.GetAccessStatus()) && !allowed(l.RequestAccessAsync().and_then(|a| a.join())) {
-            post(Event::Denied);
+            post(Event::Access(Access::Denied));
         }
+        let access = || {
+            const KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\PushNotifications";
+            if crate::util::reg_u32(windows::Win32::System::Registry::HKEY_CURRENT_USER, KEY, "ToastEnabled") == Some(0) {
+                Access::Off
+            } else if allowed(l.GetAccessStatus()) {
+                Access::Open
+            } else {
+                Access::Denied
+            }
+        };
+        let mut told = None;
         let mut last: Vec<Note> = vec![];
         // What there was at the last look, words or not.
         let (mut looked, mut late): (Vec<u32>, u32) = (vec![], 0);
@@ -105,6 +125,11 @@ pub fn start(post: Post<Event>) -> Sender<Cmd> {
         loop {
             // The change event only works for packaged apps, so look every now and then.
             // One look costs well under a millisecond when nothing changed.
+            let state = access();
+            if told != Some(state) {
+                told = Some(state);
+                post(Event::Access(state));
+            }
             match rx.recv_timeout(Duration::from_millis(1500)) {
                 Ok(Cmd::Remove(id)) => {
                     let _ = l.RemoveNotification(id);

@@ -9,7 +9,7 @@ use crate::win;
 use smooth_compose::parts::Frame;
 use smooth_compose::play::{Away, Carrier, Held, Touch};
 use smooth_compose::{Backdrop, Bitmap, Gfx, GlassStyle, Layer, Thumbs};
-use smooth_core::config::{Edge, Island};
+use smooth_core::config::{Edge, Glass, Island};
 use smooth_core::{rect, Rect};
 use smooth_motion::Motion;
 use smooth_platform::taskbar::Strip;
@@ -46,8 +46,14 @@ pub struct Cargo {
 
 /// Which island a panel grows out of, if it does.
 pub fn grows_from(st: &State, w: &What) -> Option<Island> {
-    if st.cfg.bar.floating_panels {
-        None
+    let bar = &st.cfg.bar;
+    if bar.floating_panels {
+        return None;
+    }
+    // What has no island of its own on the bar comes out of the Dynamic Island.
+    let homeless = matches!(w, What::Widget(i) if bar.dynamic_island && *i != Island::Apps && !bar.order.contains(i));
+    if homeless {
+        Some(Island::Pill)
     } else {
         panel_owner(w)
     }
@@ -252,7 +258,7 @@ impl Overlay {
 
     fn island_style(&self, st: &State, what: &What) -> GlassStyle {
         match what {
-            What::Island(i) => self.style.bar(st.cfg.bar.dynamic_island && *i == Island::Pill),
+            What::Island(i) => self.style.bar(st.cfg.bar.dynamic_island && *i == Island::Pill).toned(st.islands.get(&self.m.id).and_then(|i| i.tone)),
             _ => self.style.clone(),
         }
     }
@@ -271,11 +277,11 @@ impl Overlay {
             None => Backdrop::Live,
         };
         let strength = Self::shadow(st);
-        self.style = GlassStyle::new(&self.gfx, backdrop, self.scale, strength)?;
+        self.style = GlassStyle::new(&self.gfx, backdrop, self.scale, strength)?.liquid(st.cfg.look.glass == Glass::Liquid);
         let cx = Cx { gfx: &self.gfx, st, motion, ctx: self.ctx, scale: self.scale };
         for (i, s) in &mut self.bar {
             if matches!(s.what, What::Island(_)) {
-                s.redo(&cx, &self.style.bar(st.cfg.bar.dynamic_island && *i == Island::Pill))?;
+                s.redo(&cx, &self.style.bar(st.cfg.bar.dynamic_island && *i == Island::Pill).toned(st.islands.get(&self.m.id).and_then(|i| i.tone)))?;
             } else {
                 s.redo(&cx, &self.style)?;
             }
@@ -293,12 +299,12 @@ impl Overlay {
             self.strip = None;
             return;
         }
-        let height = (layout::STRIP * self.scale).round() as i32;
+        let height = (layout::strip(st) * self.scale).round() as i32;
         self.strip.get_or_insert_with(|| Strip::new(self.show, win::STRIP)).set(&self.m, st.cfg.bar.edge == Edge::Top, height);
     }
     /// The part of the monitor the bar needs, down to the edge: `left, top, right, bottom`.
     pub fn area(&self, st: &State) -> (i32, i32, i32, i32) {
-        let (m, h) = (&self.m, ((layout::STRIP + 4.0 - layout::MARGIN) * self.scale).round() as i32);
+        let (m, h) = (&self.m, ((layout::strip(st) + 4.0 - layout::MARGIN) * self.scale).round() as i32);
         match st.cfg.bar.edge {
             Edge::Bottom => (m.x, m.y + m.h - h, m.x + m.w, m.y + m.h),
             Edge::Top => (m.x, m.y, m.x + m.w, m.y + h),
@@ -363,7 +369,8 @@ impl Overlay {
                     if moved_edge {
                         s.glass.set_anchor(0.5, if is_top(st, *i) { 0.0 } else { 1.0 })?;
                     }
-                    if opens || closes || moved_edge {
+                    let tone = st.islands.get(&self.m.id).and_then(|i| i.tone);
+                    if opens || closes || moved_edge || di_pill && is_island && s.glass.tone() != tone {
                         s.glass.style(&self.island_style(st, &what), &st.pal)?;
                     }
                     // Reserve the secondary impulse for deliberate panel transitions.
@@ -603,8 +610,8 @@ impl Overlay {
         self.side.shows(*i) && !(matches!(s.what, What::Island(Island::Pill)) && st.island_visual(self.m.id) == IslandMode::Tucked)
     }
     /// The place the pill would take in a mode, pointed at or not: its size and how far down it reaches.
-    pub fn pill_room(&self, st: &State, mode: IslandMode) -> (f32, f32) {
-        let (w, h) = views::bar::pill_size(st, &self.gfx.shared, self.ctx, mode);
+    pub fn pill_room(&self, st: &State, mode: IslandMode, room: Option<f32>) -> (f32, f32) {
+        let (w, h) = views::bar::pill_size(st, &self.gfx.shared, self.ctx, mode, room);
         (w * self.scale, (layout::pill_y(mode) + h) * self.scale)
     }
     /// Take clicks exactly where there is glass.
@@ -976,6 +983,11 @@ mod tests {
             assert_eq!(grows_from(&st, &What::Quick(Quick::Main)), (!floating).then_some(Island::Status));
             assert_eq!(grows_from(&st, &What::Widget(Island::Github)), None);
         }
+        st.cfg.bar.dynamic_island = true;
+        st.cfg.bar.order = vec![Island::System, Island::Pill, Island::Apps, Island::Status, Island::Ai];
+        assert_eq!(grows_from(&st, &What::Widget(Island::Memory)), Some(Island::Pill));
+        assert_eq!(grows_from(&st, &What::Widget(Island::Ai)), None);
+        assert_eq!(grows_from(&st, &What::Widget(Island::Apps)), None);
     }
     #[test]
     fn the_bar_leaves_only_when_nobody_needs_it() {

@@ -14,6 +14,7 @@ pub mod media;
 pub mod net;
 pub mod night_light;
 pub mod notify;
+pub mod phone;
 pub mod power;
 pub mod privacy;
 pub mod sqlite;

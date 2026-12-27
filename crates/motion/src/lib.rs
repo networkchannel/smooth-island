@@ -252,7 +252,15 @@ impl Motion {
     }
     /// Taskbar island entrance spring.
     pub fn bar_open(&self, near: f32) -> Option<Spring> {
-        self.spring(26.0 + 2.0 * near, 0.94 - 0.04 * near)
+        self.spring(22.0 + 2.0 * near, 0.86 - 0.06 * near)
+    }
+    /// The wave of the dock rising when the pointer comes and sinking when it goes.
+    pub fn dock(&self, rising: bool) -> Option<Spring> {
+        if rising {
+            self.spring(34.0, 0.90)
+        } else {
+            self.spring(20.0, 1.0)
+        }
     }
     /// Reflow and running indicators move together without overshooting their slot.
     pub fn bar_slide(&self) -> Option<Spring> {
@@ -272,7 +280,7 @@ impl Motion {
         if self.style == Style::Calm {
             Duration::ZERO
         } else {
-            self.time((far / 30.0).clamp(0.0, 24.0))
+            self.time((far / 14.0).clamp(0.0, 60.0))
         }
     }
 }
@@ -360,7 +368,7 @@ mod tests {
             let m = Motion { speed, ..normal };
             assert_eq!(m.bar_slide().unwrap().overshoot(), 0.0);
             assert_eq!(m.bar_close().unwrap().overshoot(), 0.0);
-            assert!(m.bar_open(1.0).unwrap().overshoot() < 0.002);
+            assert!(m.bar_open(1.0).unwrap().overshoot() < 0.02);
             assert!(m.bar_wave(2000.0) < m.bar_fade_in());
         }
         let calm = Motion { style: Style::Calm, ..normal };

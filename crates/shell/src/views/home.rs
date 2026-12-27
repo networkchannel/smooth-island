@@ -7,6 +7,7 @@ use smooth_core::date::{clock, countdown, minutes};
 use smooth_core::i18n::{capital, long_date, month, tr, weekday_short};
 use smooth_core::stash::StashKind;
 use smooth_core::{rect, Rect};
+use smooth_platform::notify::Access;
 
 const W: f32 = 456.0;
 const PAD: f32 = 18.0;
@@ -111,10 +112,11 @@ pub fn draw(ui: &mut Ui) {
             match on {
                 Tab::Stash => ui.empty(list, g::STASH, tr("Nothing here yet"), tr("What you copy waits here for you")),
                 Tab::Todo => ui.empty(list, g::TODO, tr("All done"), tr("Write down what you must not forget")),
-                Tab::Notes if st.notes_denied => {
-                    ui.empty(rect(list.x, list.y, list.w, list.h - 40.0), g::BELL, tr("Windows is not sharing notifications"), tr("Allow access in Windows settings"));
+                Tab::Notes if st.notes_access != Access::Open => {
+                    let (what, how, to) = blocked(st.notes_access);
+                    ui.empty(rect(list.x, list.y, list.w, list.h - 40.0), g::BELL, what, how);
                     let b = rect(list.cx() - 80.0, list.bottom() - 44.0, 160.0, 32.0);
-                    ui.button(b, None, tr("Open settings"), Kind::Normal, Act::Url("ms-settings:privacy-notifications".into()));
+                    ui.button(b, None, tr("Open settings"), Kind::Normal, Act::Url(to.into()));
                 }
                 Tab::Notes => ui.empty(list, g::BELL, tr("No notifications"), tr("Enjoy the quiet")),
             }
@@ -125,6 +127,14 @@ pub fn draw(ui: &mut Ui) {
     }
     if h.calendar {
         calendar(ui, a);
+    }
+}
+
+/// Why there are no notifications to see, what helps, and where.
+pub fn blocked(a: Access) -> (&'static str, &'static str, &'static str) {
+    match a {
+        Access::Off => (tr("Windows notifications are switched off"), tr("Switch them on in Windows settings"), "ms-settings:notifications"),
+        _ => (tr("Windows is not sharing notifications"), tr("Allow access in Windows settings"), "ms-settings:privacy-notifications"),
     }
 }
 
