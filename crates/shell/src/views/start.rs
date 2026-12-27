@@ -1,7 +1,6 @@
 //! Start and search are one panel: typing turns the first into the second.
 use crate::state::*;
 use crate::ui::*;
-use smooth_compose::{Align, TextStyle};
 use smooth_core::i18n::tr;
 use smooth_core::{rect, Rect};
 use smooth_platform::apps::{App, Kind as Category};
@@ -9,7 +8,7 @@ use std::collections::{BTreeMap, HashSet};
 
 const PAD: f32 = 18.0;
 const COLS: usize = 6;
-const TILE: f32 = 92.0;
+const TILE: f32 = 86.0;
 pub const ROWS: usize = 7;
 const ROW: f32 = 50.0;
 /// The card next to the results: its picture, names and button, and a line for everything else that can be done.
@@ -22,17 +21,25 @@ pub fn pinned(st: &State) -> &[String] {
 }
 
 const FILTERS: f32 = 48.0;
-const HEADING: f32 = 38.0;
-const ENTRY: f32 = 50.0;
+const ENTRY: f32 = 44.0;
+/// Two pinned tiles are as wide as one entry, so that both grids share their lines.
 const COLUMNS: usize = 3;
-const LARGE_ENTRY: f32 = 120.0;
+/// Rows of a category next to the others. The rest is a click away.
+const FEW: usize = 3;
+const FILE: f32 = 44.0;
 
-fn entry_height(focused: bool, len: usize) -> f32 {
-    if focused && len <= COLUMNS * 3 {
-        LARGE_ENTRY
+/// How tall a category is inside: a few apps get the big tiles of the pinned ones.
+fn inside(focused: bool, len: usize) -> f32 {
+    if big(focused, len) {
+        len.div_ceil(COLS) as f32 * TILE
     } else {
-        ENTRY
+        let rows = len.div_ceil(COLUMNS);
+        let shown = if focused { rows } else { rows.min(FEW) };
+        shown as f32 * ENTRY
     }
+}
+fn big(focused: bool, len: usize) -> bool {
+    focused && len <= COLS * 3
 }
 
 fn listed(st: &State) -> &[App] {
@@ -76,7 +83,7 @@ fn groups(st: &State) -> BTreeMap<Category, Vec<&App>> {
 fn home_height(st: &State, max_rows: usize) -> f32 {
     let pins = pinned(st).len().div_ceil(COLS).clamp(1, max_rows);
     let files = recent(st).div_ceil(2);
-    30.0 + pins as f32 * TILE + if files > 0 { 34.0 + files as f32 * 48.0 } else { 0.0 }
+    SECTION + pins as f32 * TILE + GAP + if files > 0 { SECTION + files as f32 * FILE + GAP } else { 0.0 }
 }
 
 fn searching(st: &State) -> bool {
@@ -91,7 +98,7 @@ pub fn size(st: &State, ctx: Ctx) -> (f32, f32) {
         return (800.0f32.min(ctx.w - 24.0), PAD + 48.0 + 12.0 + list + 12.0 + 20.0 + PAD);
     }
     // A stable panel height keeps the tabs under the pointer while switching.
-    let catalog = if listed(st).is_empty() { 0.0 } else { FILTERS + HEADING + 3.5 * ENTRY };
+    let catalog = if listed(st).is_empty() { 0.0 } else { FILTERS + SECTION + FEW as f32 * ENTRY };
     let list = home_height(st, 3) + catalog;
     (640.0, (PAD + 48.0 + 12.0 + list + 10.0 + 40.0 + PAD).min(ctx.h - 24.0))
 }
@@ -119,8 +126,9 @@ pub fn draw(ui: &mut Ui) {
     }
     let mut list = if selected.is_none() { home_height(st, usize::MAX) } else { 0.0 };
     for group in groups.values().filter(|v| !v.is_empty()) {
-        list += HEADING + group.len().div_ceil(COLUMNS) as f32 * entry_height(selected.is_some(), group.len());
+        list += SECTION + inside(selected.is_some(), group.len()) + GAP;
     }
+    list -= GAP;
     ui.out.body = Some((a, list));
 
     let me = foot.cut_left(260.0);
@@ -158,35 +166,37 @@ fn tile(ui: &mut Ui, r: Rect, id: &str) {
     ui.center(&name, rect(q.x + 5.0, q.bottom() - 28.0, q.w - 10.0, 20.0), 12.0, 400, ui.c.text);
 }
 
-fn home(ui: &mut Ui, a: &mut Rect) {
-    let (st, c) = (ui.st, ui.c);
-    ui.text(tr("Pinned"), a.cut_top(30.0).inset(6.0, 0.0), 13.0, 600, c.dim);
-    let pins = pinned(st);
-    if pins.is_empty() {
-        ui.text(tr("Right-click an app to pin it here"), a.cut_top(TILE).inset(6.0, 0.0), 13.0, 400, c.faint);
-    }
-    for row in pins.chunks(COLS) {
+fn tiles<'a>(ui: &mut Ui, mut a: Rect, ids: impl Iterator<Item = &'a str>) {
+    let ids: Vec<_> = ids.collect();
+    for row in ids.chunks(COLS) {
         for (id, r) in row.iter().zip(a.cut_top(TILE).columns(COLS, 0.0)) {
             tile(ui, r, id);
         }
     }
+}
+
+fn home(ui: &mut Ui, a: &mut Rect) {
+    let (st, c) = (ui.st, ui.c);
+    let pins = pinned(st);
+    let r = ui.section(a, pins.len().div_ceil(COLS).max(1) as f32 * TILE, Some(g::PIN), tr("Pinned"), "");
+    if pins.is_empty() {
+        ui.center(tr("Right-click an app to pin it here"), r, 13.0, 400, c.faint);
+    }
+    tiles(ui, r, pins.iter().map(|p| p.as_str()));
     if recent(st) > 0 {
-        ui.text(tr("Recent"), a.cut_top(34.0).inset(6.0, 0.0), 13.0, 600, c.dim);
-        for row in st.recent[..recent(st)].chunks(2) {
-            for ((name, path), mut r) in row.iter().zip(a.cut_top(48.0).columns(2, 6.0)) {
-                r = r.inset(2.0, 2.0);
-                ui.spot(r, name, 12.0, Act::Url(path.clone())).alt = Act::Open(What::Menu(Menu::File(path.clone())));
-                r.cut_left(8.0);
-                ui.picture(&IconRef::File(path.clone()), r.cut_left(28.0).center(26.0, 26.0));
-                r.cut_left(10.0);
-                ui.text(name, r, 12.5, 400, c.text);
+        let files = &st.recent[..recent(st)];
+        let mut q = ui.section(a, files.len().div_ceil(2) as f32 * FILE, Some(g::CLOCK), tr("Recent"), "");
+        for row in files.chunks(2) {
+            for ((name, path), r) in row.iter().zip(q.cut_top(FILE).columns(2, 0.0)) {
+                ui.spot(r.inset(1.0, 1.0), name, 12.0, Act::Url(path.clone())).alt = Act::Open(What::Menu(Menu::File(path.clone())));
+                line(ui, r, &IconRef::File(path.clone()), name);
             }
         }
     }
 }
 
 pub fn body(ui: &mut Ui) {
-    let (st, c) = (ui.st, ui.c);
+    let st = ui.st;
     let mut a = ui.p.area();
     let focused = category(st).is_some();
     if !focused {
@@ -194,45 +204,42 @@ pub fn body(ui: &mut Ui) {
     }
     for (kind, apps) in groups(st).into_iter().filter(|(_, apps)| !apps.is_empty()) {
         let (title, glyph) = label(kind);
-        let mut h = a.cut_top(HEADING).inset(6.0, 0.0);
-        ui.p.icon(glyph, h.cut_left(18.0), 15.0, c.accent);
-        h.cut_left(8.0);
-        let width = ui.p.measure(title, 13.0, 600) + 10.0;
-        ui.text(title, h.cut_left(width), 13.0, 600, c.text);
-        let count = apps.len().to_string();
-        let badge = h.cut_left(ui.p.measure(&count, 11.5, 600) + 16.0).inset(0.0, 9.0);
-        ui.p.fill(badge, 10.0, c.track);
-        ui.center(&count, badge, 11.5, 600, c.dim);
-        let height = entry_height(focused, apps.len());
-        for row in apps.chunks(COLUMNS) {
-            for (app, cell) in row.iter().zip(a.cut_top(height).columns(COLUMNS, 4.0)) {
-                entry(ui, app, cell, height == LARGE_ENTRY);
+        let few = if focused { apps.len() } else { FEW * COLUMNS };
+        let more = apps.len() > few;
+        let count = if more { format!("{} · {}", tr("Show all"), apps.len()) } else { apps.len().to_string() };
+        let head = rect(a.x, a.y, a.w, SECTION - 8.0);
+        let mut q = ui.section(&mut a, inside(focused, apps.len()), Some(glyph), title, &count);
+        if more {
+            ui.spot(head.inset(4.0, 4.0), &format!("{title}. {count}"), 12.0, Act::Category(Some(kind)));
+        }
+        if big(focused, apps.len()) {
+            tiles(ui, q, apps.iter().map(|a| a.id.as_str()));
+            continue;
+        }
+        for row in apps[..few.min(apps.len())].chunks(COLUMNS) {
+            for (app, cell) in row.iter().zip(q.cut_top(ENTRY).columns(COLUMNS, 0.0)) {
+                entry(ui, app, cell);
             }
         }
     }
 }
 
-fn entry(ui: &mut Ui, app: &App, cell: Rect, large: bool) {
-    let mut r = if large { cell.inset(2.0, 4.0) } else { cell.inset(0.0, 2.0) };
-    let spot = ui.spot(r, &app.name, 14.0, Act::Launch(app.id.clone()));
+fn entry(ui: &mut Ui, app: &App, cell: Rect) {
+    let r = cell.inset(1.0, 1.0);
+    let spot = ui.spot(r, &app.name, 12.0, Act::Launch(app.id.clone()));
     spot.alt = Act::Open(What::Menu(Menu::StartApp(app.id.clone())));
     spot.tip = Some(app.name.clone());
-    if !ui.p.sees(r) {
-        return;
+    if ui.p.sees(r) {
+        let key = ui.st.cfg.bar.icons.get(&app.id).unwrap_or(&app.id);
+        line(ui, cell, &IconRef::App(key.clone()), &app.name);
     }
-    let key = ui.st.cfg.bar.icons.get(&app.id).unwrap_or(&app.id);
-    let icon = IconRef::App(key.clone());
-    if large {
-        ui.card(r);
-        ui.picture(&icon, r.cut_top(70.0).center(48.0, 48.0));
-        ui.p.text(&app.name, r.inset(10.0, 2.0), TextStyle { size: 13.0, weight: 600, align: Align::Center, color: ui.c.text, wrap: true });
-    } else {
-        r.cut_left(7.0);
-        ui.picture(&icon, r.cut_left(32.0).center(30.0, 30.0));
-        r.cut_left(10.0);
-        r.cut_right(6.0);
-        ui.text(&app.name, r, 12.5, 400, ui.c.text);
-    }
+}
+/// A picture and a name, side by side.
+fn line(ui: &Ui, cell: Rect, icon: &IconRef, name: &str) {
+    let mut r = cell.inset(8.0, 0.0);
+    ui.picture(icon, r.cut_left(28.0).center(28.0, 28.0));
+    r.cut_left(10.0);
+    ui.text(name, r, 12.5, 400, ui.c.text);
 }
 
 fn results(ui: &mut Ui, mut a: Rect) {

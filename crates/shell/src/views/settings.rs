@@ -278,6 +278,7 @@ fn rows(l: &mut List, p: Page) {
             }
             accent(l);
             l.field(tr("Typeface"), tr("Name of an installed font; empty for the system one"), Field::Font, "Segoe UI");
+            l.toggle(tr("Show brightness and volume percentages"), "", cfg.look.slider_values, |c| c.look.slider_values ^= true);
             l.section(tr("Windows of other programs"));
             l.pick(
                 tr("Title bars"),
@@ -388,6 +389,9 @@ fn rows(l: &mut List, p: Page) {
             l.toggle(tr("To do"), "", cfg.home.todo, |c| c.home.todo ^= true);
             l.toggle(tr("Notifications"), "", cfg.home.notifications, |c| c.home.notifications ^= true);
             l.toggle(tr("Calendar"), "", cfg.home.calendar, |c| c.home.calendar ^= true);
+            if cfg.home.calendar {
+                l.toggle(tr("Change months with the mouse wheel"), "", cfg.home.wheel_months, |c| c.home.wheel_months ^= true);
+            }
             l.section(tr("Focus"));
             l.pick(tr("Length"), "", picks!(cfg.home.focus_minutes, home.focus_minutes; "15" => 15, "25" => 25, "45" => 45, "60" => 60, "90" => 90));
         }

@@ -71,6 +71,12 @@ impl App {
                 self.set_field(Some(Field::Search));
                 self.dirty |= topic::SEARCH;
             }
+            Act::GpuPart(part) => {
+                self.st.gpu_part = part;
+                self.st.top.clear();
+                self.later(Tick::Stats, 0);
+                self.dirty |= topic::STATS;
+            }
             Act::Admin(id) => self.launch(id, true),
             Act::NewWindow(id) => self.launch(id, false),
             Act::Pin(id) => {

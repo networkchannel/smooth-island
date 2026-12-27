@@ -3,6 +3,29 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Smooth: what they will notice, in plain words.
 
+## 0.6.106
+
+### New
+
+- The panel of the graphics card tells apart what it is busy with: 3D and compute, video, copying, and its memory with how much is taken. Click one
+  and the list below shows the programs that use that part.
+- Brightness and volume show their percentage inside the slider. *Settings* → *Appearance* switches it off. By
+  [Querido-Fue](https://github.com/fursonek/smooth/pull/818).
+- The mouse wheel can turn the months of the calendar. Switch it on under *Settings* → *Home panel*. By
+  [Querido-Fue](https://github.com/fursonek/smooth/pull/817).
+
+### Better
+
+- Start is tidier: pinned apps, recent files and every category have a card of their own, and all icons stand in the same columns. A category shows
+  its first three rows, and a click on *Show all* opens the rest.
+- Panels look more modern: cards catch a little light at the top, and lists of programs have a bar behind each name to compare them at a glance.
+- The panel of the AI limits is as tall as its accounts need. By [Querido-Fue](https://github.com/fursonek/smooth/pull/826).
+
+### Fixed
+
+- The memory of programs is what Task Manager shows. It was often about twice as much. By [vijaydotin](https://github.com/fursonek/smooth/pull/836).
+- The limits of Claude are also found when its app comes from the Microsoft Store. By [vijaydotin](https://github.com/fursonek/smooth/pull/835).
+
 ## 0.6.105
 
 ### New

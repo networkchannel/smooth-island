@@ -676,6 +676,14 @@ impl Page {
         self.wave.is_some()
     }
 
+    /// The agenda below the grid keeps its own scrolling, including in a short work area.
+    pub fn calendar_at(&self, x: f32, y: f32) -> bool {
+        if let Some(b) = self.body.as_ref().filter(|b| b.area.contains(x, y)) {
+            return b.out.calendar_grid.is_some_and(|r| r.contains(x - b.area.x, y - b.area.y + b.scroll));
+        }
+        self.out.calendar_grid.is_some_and(|r| r.contains(x, y))
+    }
+
     /// What is at a point of the page. Later spots lie on top of earlier ones.
     pub fn hit(&self, x: f32, y: f32) -> Option<Place> {
         if let Some(b) = self.body.as_ref().filter(|b| b.area.contains(x, y)) {

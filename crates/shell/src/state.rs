@@ -162,6 +162,8 @@ pub enum Act {
     Windows(String),
     Launch(String),
     Category(Option<os::apps::Kind>),
+    /// List the programs by what they take of this part of the graphics card.
+    GpuPart(os::stats::Gpu),
     Admin(String),
     NewWindow(String),
     Pin(String),
@@ -469,6 +471,7 @@ pub struct State {
 
     pub apps: Vec<os::apps::App>,
     pub category: Option<os::apps::Kind>,
+    pub gpu_part: os::stats::Gpu,
     pub wins: Vec<os::wins::Win>,
     /// Window → app id.
     pub owner: HashMap<isize, String>,
@@ -572,6 +575,7 @@ impl State {
             user: String::new(),
             apps: vec![],
             category: None,
+            gpu_part: Default::default(),
             wins: vec![],
             owner: Default::default(),
             names: Default::default(),

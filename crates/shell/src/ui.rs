@@ -157,9 +157,14 @@ impl PartialEq for Drawn {
 }
 
 /// Everything a view declares besides what it paints.
+/// The heading of a section and the room below what is in it, and the gap to the next one.
+pub const SECTION: f32 = 46.0;
+pub const GAP: f32 = 10.0;
+
 #[derive(Default, Clone)]
 pub struct Out {
     pub spots: Vec<Spot>,
+    pub calendar_grid: Option<Rect>,
     /// Where the scrolled part goes and how tall it is.
     pub body: Option<(Rect, f32)>,
     pub caret: Option<Rect>,
@@ -223,6 +228,36 @@ impl<'a, 'p> Ui<'a, 'p> {
     }
     pub fn card(&self, r: Rect) {
         self.p.fill(r, 16.0, self.c.card);
+        // Light falls on it from above.
+        let edge = if self.c.dark { self.c.line } else { self.c.rim.alpha(0.55) };
+        self.p.stroke_gradient(r.inset(0.5, 0.5), 15.5, 1.0, &[(0.0, edge), (0.7, edge.alpha(edge.a * 0.2))], false);
+    }
+    /// A card with a heading, `inner` high inside. Cuts it off the top and returns the place for what is in it.
+    pub fn section(&self, a: &mut Rect, inner: f32, glyph: Option<char>, title: &str, right: &str) -> Rect {
+        let r = a.cut_top(SECTION + inner);
+        a.cut_top(GAP);
+        self.card(r);
+        let mut q = r.inset(8.0, 0.0);
+        let mut h = q.cut_top(SECTION - 8.0).inset(6.0, 0.0);
+        q.cut_bottom(8.0);
+        if let Some(gl) = glyph {
+            self.p.icon(gl, h.cut_left(18.0), 14.0, self.c.accent);
+            h.cut_left(8.0);
+        }
+        if !right.is_empty() {
+            self.right(right, h.cut_right(self.p.measure(right, 12.0, 600) + 4.0), 12.0, 600, self.c.dim);
+            h.cut_right(8.0);
+        }
+        self.text(title, h, 13.0, 600, self.c.text);
+        q
+    }
+    /// How much of something is taken.
+    pub fn meter(&self, r: Rect, value: f32, col: Color) {
+        let round = r.h / 2.0;
+        self.p.fill(r, round, self.c.track);
+        if value > 0.0 {
+            self.p.fill(rect(r.x, r.y, (r.w * value.min(1.0)).max(r.h), r.h), round, col);
+        }
     }
     /// Make an area clickable.
     pub fn spot(&mut self, r: Rect, label: &str, glow: f32, act: Act) -> &mut Spot {

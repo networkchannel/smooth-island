@@ -8,11 +8,16 @@ use smooth_core::i18n::{capital, plural, span, tr, weekday, weekday_short};
 use smooth_core::usage::{seats, Plan, Window};
 use smooth_core::{rect, Rect};
 use smooth_platform::media::{Button, Cmd, Player};
-use smooth_platform::stats::By;
+use smooth_platform::stats::{By, Gpu};
 use smooth_platform::wins::Win;
 
 const PAD: f32 = 18.0;
 const TOP: usize = 6;
+/// One program in a list.
+const LINE_H: f32 = 36.0;
+/// The parts of the graphics card, and its memory.
+const PARTS: f32 = 62.0;
+const VRAM: f32 = 58.0;
 const TRANSPORT: f32 = 44.0;
 /// One window among those of an app.
 pub const PREVIEW: (f32, f32) = (230.0, 170.0);
@@ -28,12 +33,15 @@ pub fn size(st: &State, ctx: Ctx, w: &What) -> (f32, f32) {
             (cols * 236.0 + 20.0, (n.div_ceil(4) as f32 * 176.0 + 20.0 + keys).min(max))
         }
         What::Widget(i) => match i {
-            Island::Memory | Island::Cpu | Island::Gpu => (340.0, PAD * 2.0 + 30.0 + 92.0 + 34.0 + TOP as f32 * 38.0),
+            Island::Memory | Island::Cpu | Island::Gpu => {
+                let parts = if *i == Island::Gpu { PARTS + VRAM + 2.0 * GAP } else { 0.0 };
+                (360.0, (PAD * 2.0 + 30.0 + 80.0 + GAP + parts + SECTION + TOP as f32 * LINE_H).min(max))
+            }
             Island::Network => (340.0, PAD * 2.0 + 30.0 + 150.0 + 66.0),
             Island::Disk => (330.0, PAD * 2.0 + 34.0 + st.stats.disks.len().max(1) as f32 * 72.0 + 40.0),
-            Island::Ai => (404.0, (PAD * 2.0 + 34.0 + if plans(st).next().is_none() { 210.0 } else { plans_height(st) - 10.0 }).min(max).min(620.0)),
+            Island::Ai => (404.0, (PAD * 2.0 + 34.0 + if plans(st).next().is_none() { 210.0 } else { plans_height(st) }).min(max)),
             Island::Github => (400.0, 260.0),
-            Island::ScreenTime => (350.0, PAD * 2.0 + 40.0 + 60.0 + 118.0 + 8.0 + 6.0 * 38.0),
+            Island::ScreenTime => (350.0, PAD * 2.0 + 40.0 + 60.0 + 118.0 + 8.0 + 6.0 * LINE_H),
             Island::Wallpaper => (440.0, 460.0f32.min(max)),
             Island::Apps => {
                 let n = st.tasks_on(ctx.monitor).len().saturating_sub(ctx.apps).max(1);
@@ -77,10 +85,11 @@ pub fn draw(ui: &mut Ui, w: &What) {
             top(ui, a, By::Memory);
         }
         Island::Cpu | Island::Gpu => {
-            let (name, v, past, by) = if i == Island::Cpu { (tr("Processor"), st.stats.cpu, &st.cpu, By::Cpu) } else { (tr("Graphics card"), st.stats.gpu.unwrap_or(0.0), &st.gpu, By::Gpu) };
+            let (name, v, past, by) =
+                if i == Island::Cpu { (tr("Processor"), st.stats.cpu, &st.cpu, By::Cpu) } else { (tr("Graphics card"), st.stats.gpu.unwrap_or(0.0), &st.gpu, By::Gpu(st.gpu_part)) };
             title(ui, &mut a, name, "");
             let mut r = a.cut_top(80.0);
-            a.cut_top(12.0);
+            a.cut_top(GAP);
             ui.card(r);
             r = r.inset(14.0, 12.0);
             ui.text(&percent(v), r.cut_left(86.0), 26.0, 600, c.text);
@@ -89,6 +98,9 @@ pub fn draw(ui: &mut Ui, w: &What) {
                 h.insert(0, 0.0);
             }
             ui.p.chart(r, &h, 2.0, load_color(&c, v), true);
+            if i == Island::Gpu {
+                parts(ui, &mut a);
+            }
             top(ui, a, by);
         }
         Island::Network => {
@@ -126,8 +138,7 @@ pub fn draw(ui: &mut Ui, w: &What) {
                 ui.text(&name, t, 13.0, 600, c.text);
                 let b = rect(q.x, q.bottom() - 10.0, q.w, 7.0);
                 let v = 1.0 - d.free as f32 / d.total.max(1) as f32;
-                ui.p.fill(b, 3.5, c.track);
-                ui.p.fill(rect(b.x, b.y, (b.w * v).max(7.0), b.h), 3.5, disk_color(&c, d.free, d.total));
+                ui.meter(b, v, disk_color(&c, d.free, d.total));
                 ui.spot(r, &name, 16.0, Act::Url(format!("{}:\\", d.letter)));
             }
             a.cut_top(6.0);
@@ -167,7 +178,7 @@ pub fn draw(ui: &mut Ui, w: &What) {
 fn big(ui: &mut Ui, a: &mut Rect, v: f32, what: &str) {
     let c = ui.c;
     let r = a.cut_top(80.0);
-    a.cut_top(12.0);
+    a.cut_top(GAP);
     ui.card(r);
     let mut q = r.inset(16.0, 0.0);
     let ring = q.cut_left(56.0);
@@ -183,32 +194,102 @@ fn share(v: f32) -> String {
     let s = if p < 9.95 { format!("{p:.1}") } else { format!("{p:.0}") };
     smooth_core::i18n::percent(if smooth_core::i18n::decimal_comma() { s.replace('.', ",") } else { s })
 }
-fn top(ui: &mut Ui, mut a: Rect, by: By) {
+/// What the graphics card is busy with. Each part can be chosen, and the programs below are then listed by it.
+fn parts(ui: &mut Ui, a: &mut Rect) {
     let (st, c) = (ui.st, ui.c);
-    let what = match by {
-        By::Memory => tr("Takes the most memory"),
-        By::Cpu => tr("Works the hardest"),
-        By::Gpu => tr("Uses the graphics card the most"),
-    };
-    ui.text(what, a.cut_top(28.0), 12.5, 600, c.dim);
-    a.cut_top(6.0);
-    for p in st.top.iter().take(TOP) {
-        let mut r = a.cut_top(38.0);
-        ui.picture(&IconRef::App(p.exe.clone()), r.cut_left(26.0).center(24.0, 24.0));
-        r.cut_left(10.0);
-        ui.right(
-            &match by {
-                By::Memory => bytes(p.memory),
-                By::Cpu => share(p.cpu),
-                By::Gpu => share(p.gpu),
-            },
-            r.cut_right(74.0),
-            12.5,
-            600,
-            c.text,
-        );
-        ui.text(&st.app_name(&p.exe), r, 13.0, 400, c.text);
+    let w = st.stats.work;
+    let mut list = vec![(if w.compute.is_some() { "3D" } else { tr("3D and compute") }, w.draw, Gpu::Draw)];
+    list.extend(w.compute.map(|v| (tr("Compute"), v, Gpu::Compute)));
+    list.extend([(tr("Video"), w.video, Gpu::Video), (tr("Copying"), w.copy, Gpu::Copy)]);
+    let row = a.cut_top(PARTS);
+    a.cut_top(GAP);
+    for ((name, v, part), r) in list.iter().zip(row.columns(list.len(), 8.0)) {
+        let mut q = part_card(ui, r, name, *part);
+        ui.text(name, q.cut_top(15.0), 11.0, 400, c.dim);
+        ui.text(&percent(*v), q.cut_top(22.0), 16.0, 600, c.text);
+        ui.meter(q.cut_bottom(4.0), *v, load_color(&c, *v));
     }
+    let r = a.cut_top(VRAM);
+    a.cut_top(GAP);
+    let name = tr("Video memory");
+    let mut q = part_card(ui, r, name, Gpu::Memory);
+    let mut line = q.cut_top(20.0);
+    let Some(m) = &st.stats.vram else { return ui.text(name, line, 12.5, 600, c.text) };
+    let size = format!("{} / {}", bytes(m.used), bytes(m.total));
+    ui.right(&size, line.cut_right(ui.p.measure(&size, 12.5, 600) + 4.0), 12.5, 600, c.text);
+    ui.text(name, line.cut_left(ui.p.measure(name, 12.5, 600) + 8.0), 12.5, 600, c.text);
+    ui.text(&m.card, line, 11.5, 400, c.faint);
+    let v = m.used as f32 / m.total.max(1) as f32;
+    ui.meter(q.cut_bottom(6.0), v, load_color(&c, v));
+}
+/// Choosing the chosen one again goes back to the whole card.
+fn part_card(ui: &mut Ui, r: Rect, name: &str, part: Gpu) -> Rect {
+    let on = ui.st.gpu_part == part;
+    ui.card(r);
+    if on {
+        ui.p.fill(r, 16.0, ui.c.accent.alpha(0.16));
+        ui.p.stroke(r.inset(0.75, 0.75), 15.25, 1.5, ui.c.accent.alpha(0.75));
+    }
+    ui.spot(r, name, 16.0, Act::GpuPart(if on { Gpu::All } else { part })).role = Role::Radio(on);
+    r.inset(10.0, 9.0)
+}
+
+/// Programs with what they take, and a bar behind each to compare them at a glance.
+fn programs(ui: &mut Ui, mut a: Rect, list: &[(String, f32, String)]) {
+    let c = ui.c;
+    let most = list.iter().map(|p| p.1).fold(0.0, f32::max);
+    for (id, v, shown) in list {
+        if a.h < LINE_H {
+            break;
+        }
+        let r = a.cut_top(LINE_H).inset(0.0, 2.0);
+        if most > 0.0 && *v > 0.0 {
+            ui.p.fill(rect(r.x, r.y, (r.w * v / most).max(20.0), r.h), 10.0, c.accent.alpha(0.13));
+        }
+        let mut q = r.inset(6.0, 0.0);
+        ui.picture(&IconRef::App(id.clone()), q.cut_left(24.0).center(22.0, 22.0));
+        q.cut_left(10.0);
+        ui.right(shown, q.cut_right(74.0), 12.5, 600, c.text);
+        ui.text(&ui.st.app_name(id), q, 13.0, 400, c.text);
+    }
+}
+fn top(ui: &mut Ui, mut a: Rect, by: By) {
+    let st = ui.st;
+    let (what, part) = match by {
+        By::Memory => (tr("Takes the most memory"), ""),
+        By::Cpu => (tr("Works the hardest"), ""),
+        By::Gpu(Gpu::Memory) => (tr("Takes the most video memory"), ""),
+        By::Gpu(part) => (
+            tr("Uses the graphics card the most"),
+            match part {
+                Gpu::Draw => "3D",
+                Gpu::Compute => tr("Compute"),
+                Gpu::Video => tr("Video"),
+                Gpu::Copy => tr("Copying"),
+                _ => "",
+            },
+        ),
+    };
+    let inner = (a.h - SECTION).max(0.0);
+    let r = ui.section(&mut a, inner, None, what, part);
+    let list: Vec<_> = st
+        .top
+        .iter()
+        .take(TOP)
+        .map(|p| {
+            let (v, shown) = match by {
+                By::Memory => (p.memory as f32, bytes(p.memory)),
+                By::Gpu(Gpu::Memory) => (p.vram as f32, bytes(p.vram)),
+                By::Cpu => (p.cpu, share(p.cpu)),
+                By::Gpu(_) => (p.gpu, share(p.gpu)),
+            };
+            (p.exe.clone(), v, shown)
+        })
+        .collect();
+    if list.is_empty() && matches!(by, By::Gpu(p) if p != Gpu::All) {
+        ui.center(tr("Nothing uses it right now"), r, 12.5, 400, ui.c.faint);
+    }
+    programs(ui, r, &list);
 }
 
 fn weather(ui: &mut Ui, mut a: Rect) {
@@ -292,10 +373,13 @@ fn trouble(p: &Plan, now: i64) -> Option<String> {
 }
 fn plan_height(p: &Plan, now: i64) -> f32 {
     let lines = trouble(p, now).is_some() as u8 + (p.spare > 0) as u8;
-    26.0 + HEAD + p.windows.len() as f32 * LIMIT + lines as f32 * LINE + 10.0
+    26.0 + HEAD + p.windows.len() as f32 * LIMIT + lines as f32 * LINE
 }
 fn plans_height(st: &State) -> f32 {
-    plans(st).map(|p| plan_height(p, utc(st))).sum()
+    // The scroll extent and the space reserved by size() must agree. A gap
+    // belongs between cards, never after the last one.
+    let now = utc(st);
+    plans(st).enumerate().map(|(i, p)| plan_height(p, now) + if i == 0 { 0.0 } else { GAP }).sum()
 }
 
 fn limits(ui: &mut Ui, mut a: Rect) {
@@ -460,13 +544,8 @@ fn screen(ui: &mut Ui, mut a: Rect) {
     if top.is_empty() {
         ui.text(tr("Nothing recorded that day"), a.cut_top(38.0), 13.0, 400, c.faint);
     }
-    for (id, s) in top {
-        let mut r = a.cut_top(38.0);
-        ui.picture(&IconRef::App(id.clone()), r.cut_left(26.0).center(24.0, 24.0));
-        r.cut_left(10.0);
-        ui.right(&span(s), r.cut_right(74.0), 12.5, 600, c.text);
-        ui.text(&st.app_name(&id), r, 13.0, 400, c.text);
-    }
+    let list: Vec<_> = top.into_iter().map(|(id, s)| (id, s as f32, span(s))).collect();
+    programs(ui, a, &list);
 }
 
 /// A preview represents the whole app. Never guess between two sessions or use the current player as a fallback.
@@ -538,9 +617,12 @@ pub fn body(ui: &mut Ui, w: &What) {
     let mut a = ui.p.area();
     if *w == What::Widget(Island::Ai) {
         let all: Vec<_> = plans(st).cloned().collect();
-        for p in &all {
-            let r = a.cut_top(plan_height(p, utc(st)));
-            plan(ui, rect(r.x, r.y, r.w, r.h - 10.0), p);
+        let now = utc(st);
+        for (i, p) in all.iter().enumerate() {
+            if i > 0 {
+                a.cut_top(GAP);
+            }
+            plan(ui, a.cut_top(plan_height(p, now)), p);
         }
         return;
     }
@@ -563,6 +645,25 @@ pub fn body(ui: &mut Ui, w: &What) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn limits_fit_the_last_warning_and_scroll_only_at_the_screen_edge() {
+        let mut st = example();
+        let ctx = Ctx { apps: 10, monitor: 1, w: 1920.0, h: 1080.0 };
+        let panel = What::Widget(Island::Ai);
+        assert_eq!(size(&st, ctx, &panel).1, PAD * 2.0 + 34.0 + 210.0);
+        for i in 1..=5 {
+            let w = Window { label: String::new(), used: 87.0, resets_at: utc(&st) + 4000, length: 7200 };
+            st.accounts.push(Plan { id: i.to_string(), windows: vec![w], spare: 1, ..Default::default() });
+            let cards = i as f32 * (26.0 + HEAD + LIMIT + 2.0 * LINE) + (i - 1) as f32 * GAP;
+            assert_eq!(plans_height(&st), cards);
+            assert_eq!(size(&st, ctx, &panel).1, PAD * 2.0 + 34.0 + cards);
+        }
+        assert_eq!(size(&st, Ctx { h: 520.0, ..ctx }, &panel).1, 430.0);
+        st.cfg.ai.accounts.insert("5".into(), Seat::Hidden);
+        assert_eq!(plans(&st).count(), 4);
+        assert_eq!(size(&st, ctx, &panel).1, PAD * 2.0 + 34.0 + plans_height(&st));
+    }
 
     fn example() -> State {
         let mut st = State::new(Default::default(), smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None });

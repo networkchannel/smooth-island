@@ -98,13 +98,13 @@ fn main() {
             }
             "stats" => {
                 let mut s = stats::Sampler::default();
-                s.sample(true, true);
-                s.top(5, stats::By::Gpu);
+                s.sample(true, true, true);
+                s.top(5, stats::By::Gpu(Default::default()));
                 wait(500);
                 let t = Instant::now();
-                println!("{:?} in {:?}", s.sample(true, true), t.elapsed());
+                println!("{:?} in {:?}", s.sample(true, true, true), t.elapsed());
                 let t = Instant::now();
-                println!("{:#?} in {:?}", s.top(4, stats::By::Gpu), t.elapsed());
+                println!("{:#?} in {:?}", s.top(4, stats::By::Gpu(stats::Gpu::Memory)), t.elapsed());
             }
             "clip" => println!(
                 "{}",

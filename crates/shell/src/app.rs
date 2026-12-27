@@ -195,6 +195,7 @@ pub struct App {
     pub switch_cursor: Option<(i32, i32)>,
     /// Parts of a wheel step not used yet.
     pub turned: i32,
+    pub month_wheel: smooth_core::date::MonthWheel,
     pub grab: crate::input::Grab,
     pub focus_tray: bool,
     pub focus: Option<(isize, Slot, Place)>,
@@ -333,6 +334,7 @@ impl App {
             switch_cursor: None,
             key_used: false,
             turned: 0,
+            month_wheel: Default::default(),
             grab: crate::input::Grab::None,
             focus_tray: false,
             focus: None,
@@ -617,21 +619,14 @@ impl App {
                 self.dirty |= topic::TIMER | if self.shown.panel.as_ref().is_some_and(|p| p.what == What::Home) { topic::MEDIA } else { 0 };
             }
             Tick::Stats => {
-                let widget = match self.shown.panel.as_ref().map(|p| &p.what) {
-                    Some(What::Widget(i)) => Some(*i),
-                    _ => None,
-                };
+                let widget = self.widget();
                 let bar = self.visible && !self.game && self.screens.iter().any(|s| s.side == Side::Here);
                 let disk_bar = bar && self.st.cfg.bar.order.contains(&Island::Disk);
                 let ask = StatsAsk {
                     disks: matches!(widget, Some(Island::Disk | Island::System)) || disk_bar || bar && self.st.cfg.bar.order.contains(&Island::System),
                     disk_activity: widget == Some(Island::Disk) || disk_bar && self.st.cfg.bar.disk == DiskShows::Activity,
-                    top: match widget {
-                        Some(Island::Memory) => Some(smooth_platform::stats::By::Memory),
-                        Some(Island::Cpu) => Some(smooth_platform::stats::By::Cpu),
-                        Some(Island::Gpu) => Some(smooth_platform::stats::By::Gpu),
-                        _ => None,
-                    },
+                    vram: widget == Some(Island::Gpu),
+                    top: self.hungry(),
                 };
                 let _ = self.to.stats.send(ask);
             }
@@ -1077,6 +1072,7 @@ impl App {
     }
 
     pub fn message(&mut self, m: Msg) {
+        let hungry = self.hungry();
         let st = &mut self.st;
         match m {
             Msg::Key(k) => self.key(k),
@@ -1185,6 +1181,8 @@ impl App {
                 }
             }
             Msg::Stats(s, top) => {
+                // An answer to a question from before another panel or category was chosen.
+                let top = top.filter(|t| Some(t.0) == hungry).map(|t| t.1);
                 st.cpu.push_back(s.cpu);
                 st.traffic.push_back((s.down as f32, s.up as f32));
                 while st.cpu.len() > 60 {
@@ -2208,6 +2206,22 @@ impl App {
         self.soft = true;
         self.dirty |= topic::VIEW;
     }
+    fn widget(&self) -> Option<Island> {
+        match self.shown.panel.as_ref().map(|p| &p.what) {
+            Some(What::Widget(i)) => Some(*i),
+            _ => None,
+        }
+    }
+    /// What the open panel lists programs by.
+    fn hungry(&self) -> Option<os::stats::By> {
+        use os::stats::By;
+        match self.widget()? {
+            Island::Memory => Some(By::Memory),
+            Island::Cpu => Some(By::Cpu),
+            Island::Gpu => Some(By::Gpu(self.st.gpu_part)),
+            _ => None,
+        }
+    }
     /// Have ready what a panel is going to show.
     fn prepare(&mut self, w: &What) {
         self.st.mixer = false;
@@ -2253,6 +2267,7 @@ impl App {
             }
             What::Widget(Island::Memory | Island::Cpu | Island::Gpu | Island::Disk | Island::Network) => {
                 self.st.top.clear();
+                self.st.gpu_part = Default::default();
                 self.later(Tick::Stats, 0);
             }
             What::Settings(_) => {
@@ -2268,6 +2283,7 @@ impl App {
     }
     /// Close what is open. `back`: return the keyboard to whoever had it.
     pub fn close(&mut self, back: bool) {
+        self.month_wheel = Default::default();
         self.clear_tray_menu();
         self.close_menu();
         self.shown.tip = None;

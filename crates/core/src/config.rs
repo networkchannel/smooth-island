@@ -311,6 +311,7 @@ pub struct Look {
     /// `#rrggbb`; empty follows the wallpaper.
     pub accent: String,
     pub font: String,
+    pub slider_values: bool,
     pub style: MotionStyle,
     pub speed: MotionSpeed,
     pub animations: Animations,
@@ -485,6 +486,7 @@ pub struct Home {
     pub todo: bool,
     pub notifications: bool,
     pub calendar: bool,
+    pub wheel_months: bool,
     pub focus_minutes: i64,
 }
 
@@ -604,6 +606,7 @@ impl Default for Look {
             tint: 0.62,
             accent: String::new(),
             font: String::new(),
+            slider_values: true,
             style: MotionStyle::Springy,
             speed: MotionSpeed::Normal,
             animations: Animations::On,
@@ -650,7 +653,7 @@ impl Default for Bar {
 }
 impl Default for Home {
     fn default() -> Self {
-        Self { media: true, timer: true, stash: true, todo: true, notifications: true, calendar: true, focus_minutes: 25 }
+        Self { media: true, timer: true, stash: true, todo: true, notifications: true, calendar: true, wheel_months: false, focus_minutes: 25 }
     }
 }
 impl Default for WeatherCfg {
