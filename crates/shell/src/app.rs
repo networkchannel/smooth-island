@@ -77,6 +77,8 @@ pub enum Tick {
     Agents,
     /// Is there a new version?
     Update,
+    /// Put the new version in place, if this is a good moment.
+    Install,
     /// What an update has left behind can go.
     Clean,
     Save,
@@ -245,6 +247,10 @@ pub struct App {
     apps_again: Vec<u64>,
     /// About updates, from one run to the next.
     memory: Memory,
+    /// The update on its way was not asked for by anybody.
+    unasked: bool,
+    /// The version that could not be installed by itself, which is said only once.
+    stuck: Option<Version>,
     /// The pins the order of the apps was made for.
     pins_were: Vec<String>,
     live_wall: Option<crate::live_wall::LiveWall>,
@@ -357,6 +363,8 @@ impl App {
             apps_at: None,
             apps_again: vec![],
             memory: store::load(&crate::update::memory_file()),
+            unasked: false,
+            stuck: None,
             pins_were: vec![],
             live_wall: None,
             whole: None,
@@ -820,11 +828,14 @@ impl App {
                 self.dirty |= topic::APPS | topic::PILL;
             }
             Tick::Update => {
-                if self.st.cfg.general.updates && !self.st.update.busy() {
-                    crate::update::look(&self.link);
+                if self.st.cfg.general.updates {
+                    if !self.st.update.busy() {
+                        crate::update::look(&self.link);
+                    }
                     self.after(Tick::Update, LOOK);
                 }
             }
+            Tick::Install => self.install_alone(),
             Tick::Clean if self.st.update.busy() => {}
             Tick::Clean => crate::update::clean(),
             Tick::Save => self.save(),
@@ -1306,8 +1317,11 @@ impl App {
                 self.quit();
             }
             Msg::Updated(Err(e)) => {
-                if self.panel() != Some(&What::Update) {
-                    self.say(tr("That did not work"), &e);
+                let v = self.st.update.newer().map(|r| r.version);
+                // Nobody waits for one that came by itself. It is tried again after the next look.
+                let known = std::mem::take(&mut self.unasked) && std::mem::replace(&mut self.stuck, v) == v;
+                if self.panel() != Some(&What::Update) && !known {
+                    self.say_update(tr("That did not work"), &e);
                 }
                 self.st.update.stage = Stage::Failed(e);
                 self.dirty |= topic::UPDATE;
@@ -2533,6 +2547,33 @@ impl App {
             crate::update::look(&self.link);
         }
     }
+    /// Fetch the new version and go on as that one.
+    pub fn update(&mut self, unasked: bool) {
+        if let (Some(r), false) = (self.st.update.newer().cloned(), self.st.update.busy()) {
+            self.unasked = unasked;
+            self.st.update.stage = Stage::Fetching(0.0);
+            self.dirty |= topic::UPDATE;
+            crate::update::fetch(&self.link, r, self.run.trial);
+        }
+    }
+    /// Whether the new version, if there is one, comes without a click.
+    fn comes_alone(&self) -> bool {
+        let g = &self.st.cfg.general;
+        g.updates && g.auto_update && !self.run.trial && !self.run.hands_off && self.st.update.newer().is_some_and(|r| self.memory.trusts(r.version))
+    }
+    /// The bar is gone for a second or two, so nobody should be in the middle of something with it.
+    fn install_alone(&mut self) {
+        if !self.comes_alone() || self.st.update.busy() {
+            return;
+        }
+        let focus = self.st.timer.as_ref().is_some_and(|t| t.focus && t.paused.is_none());
+        let calm = !self.game && !focus && self.panel().is_none() && self.st.toast.is_none() && self.st.code.is_none() && wins::fullscreen(wins::foreground()).is_none();
+        if calm {
+            self.update(true);
+        } else {
+            self.after(Tick::Install, 30_000);
+        }
+    }
     fn newest(&mut self, a: Answer) {
         let u = &mut self.st.update;
         if u.busy() {
@@ -2554,12 +2595,17 @@ impl App {
         // Told once for each version, and not while somebody wants quiet. A later look tells it then.
         let Some(v) = self.st.update.newer().map(|r| r.version) else { return };
         let looking = asked || matches!(self.panel(), Some(What::Update));
+        let alone = self.comes_alone();
+        if alone {
+            // Long enough to read that it is coming.
+            self.later(Tick::Install, 20_000);
+        }
         if (looking || !self.quiet() && !self.game) && self.memory.tell(v) {
             let _ = store::save(&crate::update::memory_file(), &self.memory);
             if looking {
                 return;
             }
-            self.say_update(&tr("Smooth {} is here").replace("{}", &v.to_string()), tr("Click to see what is new"));
+            self.say_update(&tr("Smooth {} is here").replace("{}", &v.to_string()), if alone { tr("It installs by itself in a moment") } else { tr("Click to see what is new") });
         }
     }
     /// A timer goes on in the next copy.
@@ -2665,6 +2711,9 @@ impl App {
         }
         if now.general.updates && !was.general.updates {
             self.look_for_update();
+        }
+        if now.general.auto_update && !was.general.auto_update {
+            self.later(Tick::Install, 20_000);
         }
         if was.feeds.github != now.feeds.github {
             self.st.github.clear();

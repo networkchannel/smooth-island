@@ -206,9 +206,11 @@ Needs Windows 11 on x64. So far it has run on one build of Windows, 26300.
 
 `smooth.exe` takes the place of Smooth if you have it: both use the same folders and settings, so only one of them can be installed.
 
-**Updates** come from inside, from the releases of smooth-island and not from those of Smooth. When there is a new version, the pill says so; a click shows what is new, and *Update now* brings
-it. Smooth is back within a second or two, with the timer still running. If the new version does not start, the old one takes its place
-again. Nothing is installed without that click, and *Settings → About* has a switch to stop looking.
+**Updates** come from inside, from the releases of smooth-island and not from those of Smooth. When there is a new version, the island says so and it is installed by
+itself at a calm moment: no game, no full screen, no open panel. What arrives is checked against the published checksum first. Smooth is back
+within a second or two, with the timer still running, and a notification tells which version it is now; a click shows what is new. If the new
+version does not start, the old one takes its place again and that version is not tried again by itself. *Settings → About* has a switch to
+install only when you click *Update now*, and one to stop looking. Versions up to 0.6.102 still need that click once.
 
 ## What it costs
 

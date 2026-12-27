@@ -536,7 +536,12 @@ fn rows(l: &mut List, p: Page) {
                 (Stage::Rest, None) if u.looked.is_some() => l.button(&title, &format!("{} · {}", tr("This is the newest version"), last()), tr("Look again"), Act::LookForUpdate),
                 (Stage::Rest, None) => l.button(&title, "", tr("Look for a new one"), Act::LookForUpdate),
             }
-            l.toggle(tr("Look for new versions"), tr("Asks GitHub a few times a day; nothing is installed by itself"), cfg.general.updates, |c| c.general.updates ^= true);
+            let g = &cfg.general;
+            let asks = if g.auto_update { tr("Asks GitHub a few times a day") } else { tr("Asks GitHub a few times a day; nothing is installed by itself") };
+            l.toggle(tr("Look for new versions"), asks, g.updates, |c| c.general.updates ^= true);
+            if g.updates {
+                l.toggle(tr("Install new versions by themselves"), tr("At a calm moment; a notification tells you"), g.auto_update, |c| c.general.auto_update ^= true);
+            }
             l.note(tr("An alternative version of Smooth by fursonek and its contributors, with a Dynamic Island"));
             l.note(tr("Free software under the GPL 3.0 licence. An independent project, not connected with Microsoft."));
             l.button(tr("Quit"), tr("The Windows taskbar comes back at once"), tr("Quit"), Act::Quit);

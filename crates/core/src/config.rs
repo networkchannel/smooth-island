@@ -176,6 +176,8 @@ pub struct General {
     pub welcomed: bool,
     /// Ask GitHub for new versions.
     pub updates: bool,
+    /// Put them in place without being asked, at a calm moment.
+    pub auto_update: bool,
     /// Which defaults this file was written with.
     pub edition: u32,
 }
@@ -367,6 +369,7 @@ impl Default for General {
             week_starts_monday: true,
             welcomed: false,
             updates: true,
+            auto_update: true,
             edition: EDITION,
         }
     }

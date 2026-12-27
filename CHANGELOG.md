@@ -3,6 +3,14 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Smooth: what they will notice, in plain words.
 
+## 0.6.103
+
+### New
+
+- Updates install themselves. A notification says that a new version is here, it is put in place at a calm moment (no game, no full screen, no
+  open panel), and another notification says when it is done. *Settings* → *About* → *Install new versions by themselves* switches this off.
+  To get this version, click *Update now* one last time.
+
 ## 0.6.102
 
 ### Better
