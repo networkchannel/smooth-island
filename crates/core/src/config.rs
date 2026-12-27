@@ -176,6 +176,8 @@ pub struct General {
     pub welcomed: bool,
     /// Ask GitHub for new versions.
     pub updates: bool,
+    /// Which defaults this file was written with.
+    pub edition: u32,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -209,6 +211,8 @@ pub struct Bar {
     pub island_tone: bool,
     /// The Dynamic Island opens for a moment when a new song starts.
     pub island_songs: bool,
+    /// The time, next to whatever the island shows.
+    pub island_clock: bool,
     /// What is left of Claude Code, next to whatever the island shows.
     pub island_quota: bool,
     /// Height of the bar below the Dynamic Island.
@@ -293,6 +297,8 @@ pub struct SearchCfg {
 pub struct Alerts {
     pub do_not_disturb: bool,
     pub in_pill: bool,
+    /// Keep Windows from showing the same ones in a corner.
+    pub hide_banners: bool,
     pub codes: bool,
     /// Put a login code on the clipboard as soon as it comes.
     pub copy_codes: bool,
@@ -337,6 +343,9 @@ pub struct Ai {
     pub accounts: BTreeMap<String, Seat>,
 }
 
+/// Which defaults a file was written with. Files of Smooth, and of the first smooth-island, do not say.
+const EDITION: u32 = 1;
+
 impl Default for General {
     fn default() -> Self {
         Self {
@@ -354,6 +363,7 @@ impl Default for General {
             week_starts_monday: true,
             welcomed: false,
             updates: true,
+            edition: EDITION,
         }
     }
 }
@@ -361,7 +371,7 @@ impl Default for Look {
     fn default() -> Self {
         Self {
             theme: Theme::Auto,
-            glass: Glass::Live,
+            glass: Glass::Liquid,
             tint: 0.62,
             accent: String::new(),
             font: String::new(),
@@ -371,7 +381,7 @@ impl Default for Look {
             marquee: true,
             album_colour: true,
             animated_wallpaper: false,
-            desktop_clock: true,
+            desktop_clock: false,
         }
     }
 }
@@ -380,14 +390,15 @@ impl Default for Bar {
         use Island::*;
         Self {
             edge: Edge::Bottom,
-            dynamic_island: false,
+            dynamic_island: true,
             adaptive_island: true,
             island_size: Amount::Normal,
             island_tone: true,
             island_songs: true,
-            island_quota: true,
+            island_clock: true,
+            island_quota: false,
             size: Amount::Normal,
-            order: vec![Disk, Memory, Cpu, Status, Pill, Apps, Ai],
+            order: vec![System, Pill, Apps, Status, Ai],
             all_screens: true,
             apps_on: AppsOn::Everywhere,
             floating_panels: false,
@@ -425,7 +436,7 @@ impl Default for SearchCfg {
 }
 impl Default for Alerts {
     fn default() -> Self {
-        Self { do_not_disturb: false, in_pill: true, codes: true, copy_codes: false, seconds: 6, agents: Agents::Off, shots: true, muted: vec![] }
+        Self { do_not_disturb: false, in_pill: true, hide_banners: true, codes: true, copy_codes: false, seconds: 6, agents: Agents::Off, shots: true, muted: vec![] }
     }
 }
 impl Default for Games {
@@ -512,13 +523,30 @@ impl Config {
         self.alerts.seconds = self.alerts.seconds.clamp(2, 60);
         self.home.focus_minutes = self.home.focus_minutes.clamp(1, 240);
     }
+    /// A file from before smooth-island had defaults of its own: what was never changed in it becomes what is new.
+    fn adopt(&mut self) {
+        use Island::*;
+        let new = Config::default();
+        if self.bar.order == [Disk, Memory, Cpu, Status, Pill, Apps, Ai] {
+            self.bar.order = new.bar.order;
+        }
+        if self.look.glass == Glass::Live {
+            self.look.glass = new.look.glass;
+        }
+        self.look.desktop_clock = false;
+        self.bar.dynamic_island = true;
+        self.general.edition = EDITION;
+    }
     pub fn load(path: &Path) -> Config {
         let Some(t) = crate::store::read(path) else { return Config::default() };
-        if t.parse::<toml::Table>().is_err() {
+        let mut c = Config::parse(&t);
+        match t.parse::<toml::Table>() {
+            Ok(t) if t.get("general").and_then(|g| g.get("edition")).is_none() => c.adopt(),
+            Ok(_) => {}
             // A slip made by hand would otherwise be lost for good with the next change.
-            let _ = std::fs::copy(path, path.with_extension("broken.toml"));
+            Err(_) => drop(std::fs::copy(path, path.with_extension("broken.toml"))),
         }
-        Config::parse(&t)
+        c
     }
     pub fn save(&self, path: &Path) -> std::io::Result<()> {
         let text = toml::to_string_pretty(self).map_err(std::io::Error::other)?;
@@ -600,6 +628,26 @@ mod tests {
         let copy = p.with_extension("broken.toml");
         assert_eq!(std::fs::read_to_string(&copy).unwrap(), "[look\ntint = 0.5");
         let _ = (std::fs::remove_file(p), std::fs::remove_file(copy));
+    }
+    #[test]
+    fn files_of_smooth_get_the_look_of_this_one_once() {
+        let p = std::env::temp_dir().join(format!("smooth-edition-{}.toml", std::process::id()));
+        let load = |text: &str| {
+            std::fs::write(&p, text).unwrap();
+            Config::load(&p)
+        };
+        let old = "[look]\nglass = \"live\"\n[bar]\ndynamic_island = false\nicon_size = 30.0\norder = [\"disk\", \"memory\", \"cpu\", \"status\", \"pill\", \"apps\", \"ai\"]\n";
+        let mut c = load(old);
+        assert_eq!((c.look.glass, c.bar.dynamic_island, &c.bar.order, c.bar.icon_size), (Glass::Liquid, true, &Config::default().bar.order, 30.0));
+        // An order somebody made stays, and so does glass that was picked.
+        let own = load("[look]\nglass = \"solid\"\n[bar]\norder = [\"apps\", \"pill\", \"status\"]\n");
+        assert_eq!((own.look.glass, &own.bar.order[..]), (Glass::Solid, &[Island::Apps, Island::Pill, Island::Status][..]));
+        // Whoever goes back to the old look afterwards keeps it.
+        c.bar.dynamic_island = false;
+        c.look.glass = Glass::Live;
+        let c = load(&toml::to_string_pretty(&c).unwrap());
+        assert_eq!((c.bar.dynamic_island, c.look.glass), (false, Glass::Live));
+        let _ = std::fs::remove_file(p);
     }
     #[test]
     fn values_are_clamped() {

@@ -3,6 +3,26 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Smooth: what they will notice, in plain words.
 
+## 0.6.101
+
+### Fixed
+
+- A new installation looked like plain Smooth. The Dynamic Island, the bar of liquid glass, the island with processor, graphics card and memory
+  and the new order of the bar are now there from the start. If you never moved the islands of your bar, it changes once with this update.
+  Everything can be set back in the settings.
+- A song goes to the place you click or drag to, and no longer jumps back.
+
+### New
+
+- The banners of Windows stay hidden while the island shows your notifications. Alarms and calls keep theirs. *Settings* has a switch for it.
+- The time and the weather are at the end of the island. The limits of Claude and Codex can be put back there in the settings.
+
+### Better
+
+- The song has more room in the island, with a line that shows where it is.
+- Several notifications of one app are shown one after another, with their number, and are grouped in the home panel.
+- A notification stays while the pointer is on it.
+
 ## 0.6.100
 
 The first release of smooth-island, an alternative version of Smooth. It has everything of Smooth 0.6.0. Its numbers are those of the Smooth it is

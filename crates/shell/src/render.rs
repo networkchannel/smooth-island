@@ -257,7 +257,7 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
                 }
                 let soon = Instant::now() + Duration::from_secs(60);
                 match mode {
-                    "toast" => st.toast = st.notes.first().map(|n| Toast { note: n.clone(), until: soon, to: To::Sender }),
+                    "toast" => st.toast = st.notes.first().map(|n| Toast { also: vec![7, 8], ..Toast::new(n.clone(), Duration::from_secs(60)) }),
                     "agent" => st.agents = Some(vec![agent("Dark theme for the settings", Phase::Question)]),
                     "agents" => st.agents = Some(vec![agent("Dark theme for the settings", Phase::Working), agent("Release notes", Phase::Working)]),
                     "code" => {}
@@ -557,6 +557,8 @@ fn paint(gfx: &Rc<Gfx>, st: &State, list: &[What], scale: f32, background: Optio
 fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
     let mut cfg = Config::default();
     cfg.general.name = "Ada".into();
+    cfg.bar.dynamic_island = false;
+    cfg.look.glass = smooth_core::config::Glass::Live;
     cfg.bar.order = vec![Island::Wallpaper, Island::Github, Island::Cpu, Island::Memory, Island::Status, Island::Pill, Island::Apps, Island::Ai, Island::Disk, Island::ShowDesktop];
     cfg.weather.town = Some(Town { name: "Kraków".into(), region: "Małopolskie, Polska".into(), lat: 50.0, lon: 20.0 });
     cfg.feeds.github = "ada".into();
@@ -703,9 +705,12 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
         at: utc - ago,
         face: None,
         link: None,
+        rings: false,
     };
     st.notes = vec![
         note(1, "Mail", "MSEdge", "Olek Kowal", "Are we still on for tomorrow? I can bring the prints.", 240),
+        note(3, "Mail", "MSEdge", "Bank", "Your statement for December is ready", 900),
+        note(4, "Mail", "MSEdge", "Olek Kowal", "See you at ten!", 5400),
         note(2, "Calendar", "Microsoft.WindowsNotepad_8wekyb3d8bbwe!App", "Design review", "Starts in 15 minutes in the small room", 3000),
     ];
     st.code = Some(Code { digits: "482913".into(), from: "Messages".into(), copied: false, until: Instant::now() + Duration::from_secs(60) });

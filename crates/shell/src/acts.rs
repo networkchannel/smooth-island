@@ -205,7 +205,7 @@ impl App {
             }
             Act::Agent(id) => {
                 if self.st.toast.as_ref().is_some_and(|t| t.to == To::Thread(id.clone())) {
-                    self.st.toast = None;
+                    self.st.next_toast();
                     self.dirty |= topic::NOTES;
                 }
                 if let Some(link) = smooth_platform::agents::root().and_then(|r| smooth_platform::agents::link(&r, &id)) {
@@ -233,8 +233,22 @@ impl App {
             Act::NotesClear => {
                 self.to.notes(notify::Cmd::Clear);
                 self.st.notes.clear();
+                self.st.waiting.clear();
                 self.st.toast = None;
                 self.dirty |= topic::NOTES;
+            }
+            Act::NoteGroup(from) => {
+                if !self.st.note_open.remove(&from) {
+                    self.st.note_open.insert(from);
+                }
+                self.dirty |= topic::NOTES;
+            }
+            Act::NotesFrom(from) => {
+                let ids: Vec<u32> = self.st.note_groups().iter().filter(|g| g.0 == from).flat_map(|g| g.1.iter().map(|n| n.id)).collect();
+                self.st.note_open.remove(&from);
+                for id in ids {
+                    self.dismiss(id);
+                }
             }
             Act::CopyCode => {
                 if let Some(c) = self.st.code.clone() {
@@ -530,8 +544,15 @@ impl App {
             self.to.notes(notify::Cmd::Remove(id));
             self.st.notes.retain(|n| n.id != id);
         }
-        if self.st.toast.as_ref().is_some_and(|t| t.note.id == id) {
-            self.st.toast = None;
+        self.st.waiting.retain(|t| t.note.id != id || id == 0);
+        if let Some(t) = self.st.toast.as_ref().filter(|t| t.note.id == id) {
+            // In the pill it stands for the whole conversation, in the list only for itself.
+            let also = if self.panel() == Some(&What::Home) { vec![] } else { t.also.clone() };
+            for id in also {
+                self.to.notes(notify::Cmd::Remove(id));
+                self.st.notes.retain(|n| n.id != id);
+            }
+            self.st.next_toast();
         }
         self.dirty |= topic::NOTES;
     }

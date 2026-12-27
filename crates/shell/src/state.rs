@@ -197,6 +197,10 @@ pub enum Act {
     /// Show a thread of T3 Code.
     Agent(String),
     NoteDismiss(u32),
+    /// Show all of one sender, or only the newest again.
+    NoteGroup(String),
+    /// Clear everything of one sender.
+    NotesFrom(String),
     NotesClear,
     /// The home panel with the notifications in front.
     Notes,
@@ -280,8 +284,28 @@ impl Timer {
 pub struct Toast {
     pub note: os::notify::Note,
     pub until: Instant,
+    /// How long it stays, once it is its turn.
+    pub time: Duration,
+    /// Earlier ones of the same conversation, which this one stands for.
+    pub also: Vec<u32>,
     /// Where a click leads.
     pub to: To,
+}
+impl Toast {
+    /// While others wait, nobody gets more than this.
+    const SHORT: Duration = Duration::from_millis(2800);
+    pub fn new(note: os::notify::Note, time: Duration) -> Self {
+        Self { note, until: Instant::now() + time, time, also: vec![], to: To::Sender }
+    }
+    fn same(&self, n: &os::notify::Note) -> bool {
+        !n.aumid.is_empty() && self.note.aumid == n.aumid && self.note.title == n.title
+    }
+    /// The next word of the same conversation.
+    fn follow(&mut self, n: os::notify::Note) {
+        self.also.push(self.note.id);
+        self.note = n;
+        self.until = Instant::now() + self.time;
+    }
 }
 #[derive(Clone, Debug, PartialEq)]
 pub enum To {
@@ -481,6 +505,10 @@ pub struct State {
     pub notes: Vec<os::notify::Note>,
     pub notes_access: os::notify::Access,
     pub toast: Option<Toast>,
+    /// What it says after that.
+    pub waiting: std::collections::VecDeque<Toast>,
+    /// Senders whose notifications are all shown.
+    pub note_open: std::collections::HashSet<String>,
     /// The threads of T3 Code, once they are known.
     pub agents: Option<Vec<Agent>>,
     pub code: Option<Code>,
@@ -576,6 +604,8 @@ impl State {
             notes: vec![],
             notes_access: Default::default(),
             toast: None,
+            waiting: Default::default(),
+            note_open: Default::default(),
             code: None,
             shot: None,
             volume_until: None,
@@ -814,6 +844,50 @@ impl State {
         v.sort_by(|a, b| a.0.cmp(&b.0).then(a.2.cmp(&b.2)));
         v
     }
+    /// Let the pill say it, after what it is saying already.
+    pub fn tell(&mut self, n: os::notify::Note, time: Duration) {
+        const MOST: usize = 6;
+        let now = Instant::now();
+        let Some(t) = self.toast.as_mut().filter(|t| t.until > now) else {
+            self.toast = Some(Toast::new(n, time));
+            return;
+        };
+        if t.same(&n) {
+            return t.follow(n);
+        }
+        t.until = t.until.min(now + Toast::SHORT);
+        match self.waiting.iter_mut().find(|t| t.same(&n)) {
+            Some(t) => t.follow(n),
+            None => self.waiting.push_back(Toast::new(n, time)),
+        }
+        // The rest is in the home panel.
+        while self.waiting.len() > MOST {
+            self.waiting.pop_front();
+        }
+    }
+    /// What the pill says is over: whoever waits is next.
+    pub fn next_toast(&mut self) {
+        self.toast = self.waiting.pop_front();
+        let more = !self.waiting.is_empty();
+        if let Some(t) = &mut self.toast {
+            t.until = Instant::now() + if more { t.time.min(Toast::SHORT) } else { t.time };
+        }
+    }
+    /// The notifications by sender. Whoever wrote last is first.
+    pub fn note_groups(&self) -> Vec<(String, Vec<&os::notify::Note>)> {
+        let mut all: Vec<_> = self.notes.iter().collect();
+        all.sort_by_key(|n| std::cmp::Reverse(n.at));
+        let mut groups: Vec<(String, Vec<&os::notify::Note>)> = vec![];
+        for n in all {
+            let from = self.sender(n);
+            let from = if from.is_empty() { n.app.clone() } else { from };
+            match groups.iter_mut().find(|g| g.0 == from) {
+                Some(g) => g.1.push(n),
+                None => groups.push((from, vec![n])),
+            }
+        }
+        groups
+    }
     pub fn unread(&self) -> usize {
         self.notes.len()
     }
@@ -822,6 +896,41 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn note(id: u32, from: &str, title: &str, at: i64) -> os::notify::Note {
+        os::notify::Note { id, app: from.into(), aumid: from.into(), title: title.into(), body: id.to_string(), at, face: None, link: None, rings: false }
+    }
+    fn state() -> State {
+        State::new(Default::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None })
+    }
+    #[test]
+    fn toasts_wait_for_their_turn() {
+        let mut st = state();
+        let time = Duration::from_secs(6);
+        st.tell(note(1, "Chat", "Ola", 1), time);
+        st.tell(note(2, "Mail", "Bank", 2), time);
+        st.tell(note(3, "Chat", "Ola", 3), time);
+        st.tell(note(4, "Mail", "Bank", 4), time);
+        let t = st.toast.as_ref().unwrap();
+        assert_eq!((t.note.id, &t.also[..], st.waiting.len()), (3, &[1][..], 1));
+        st.next_toast();
+        let t = st.toast.as_ref().unwrap();
+        assert_eq!((t.note.id, &t.also[..]), (4, &[2][..]));
+        assert!(t.until > Instant::now() + Duration::from_secs(5));
+        st.next_toast();
+        assert!(st.toast.is_none());
+        for n in 0..20 {
+            st.tell(note(n, &n.to_string(), "", 0), time);
+        }
+        assert_eq!(st.waiting.len(), 6);
+    }
+    #[test]
+    fn notes_are_sorted_by_sender() {
+        let mut st = state();
+        st.notes = vec![note(1, "Mail", "a", 10), note(2, "Chat", "b", 20), note(3, "Mail", "c", 30)];
+        let ids: Vec<Vec<u32>> = st.note_groups().iter().map(|g| g.1.iter().map(|n| n.id).collect()).collect();
+        assert_eq!(ids, [vec![3, 1], vec![2]]);
+    }
     #[test]
     fn a_second_screen_shows_what_is_on_it() {
         let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None });

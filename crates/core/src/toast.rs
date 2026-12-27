@@ -71,6 +71,14 @@ pub fn link(xml: &str) -> Option<String> {
     }
     attr(tag, "launch").filter(|l| is_link(l))
 }
+/// A call, an alarm or a reminder: it rings until somebody presses one of its buttons, which only Windows has.
+pub fn rings(xml: &str) -> bool {
+    let tag = || {
+        let rest = &xml[xml.find("<toast")? + 6..];
+        attr(&rest[..end_of_tag(rest)?], "scenario")
+    };
+    tag().is_some_and(|s| ["incomingCall", "alarm", "reminder"].iter().any(|k| s.eq_ignore_ascii_case(k)))
+}
 /// `ms-settings:…` or `https://…`, but no file and nothing that starts a program by its path.
 fn is_link(s: &str) -> bool {
     let Some((scheme, _)) = s.split_once(':') else { return false };
@@ -192,6 +200,14 @@ mod tests {
         ] {
             assert_eq!(link(x), None, "{x}");
         }
+    }
+    #[test]
+    fn calls_and_alarms_ring() {
+        assert!(rings(r#"<toast scenario="incomingCall" launch="x"><visual/></toast>"#));
+        assert!(rings("<toast launch='a' scenario='alarm'>"));
+        assert!(!rings(r#"<toast scenario="urgent"><visual/></toast>"#));
+        assert!(!rings(r#"<toast><text>scenario="alarm"</text></toast>"#));
+        assert!(!rings("") && !rings("<toast"));
     }
     #[test]
     fn leaves_the_rest_alone() {

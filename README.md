@@ -11,10 +11,11 @@
 
 - **The island** sits at the top of the screen, apart from the bar. It shows the song, a timer, the next event, the volume, a login code
   or a notification, and grows for each of them. It shrinks or tucks itself away when a window needs the space under it, takes a shade of dark
-  windows so that it stays visible, and comes back when the pointer rests at the top.
-- **The limits of Claude and Codex** are next to the time or the song, each with its logo. Smooth asks the Claude Code on your computer for them.
+  windows so that it stays visible, and comes back when the pointer rests at the top. The banners of Windows stay hidden, as the island shows
+  the same notifications, one after another. Alarms and calls keep theirs.
+- **The limits of Claude and Codex** are on the bar, and next to the time or the song if you want them there, each with its logo. Smooth asks the Claude Code on your computer for them.
   Antigravity is supported too, through its own command line.
-- **The bar** can be made of liquid glass. Processor, graphics card and memory share one island, and the graphics card has a panel with the
+- **The bar** is made of liquid glass, which can be changed. Processor, graphics card and memory share one island, and the graphics card has a panel with the
   programs that use it the most. Icons grow in a wave under the pointer.
 - **Login codes from mails** are found in more of their forms, also in French, and can be copied by themselves.
 - **Notifications of your phone** arrive through Phone Link.

@@ -1,9 +1,9 @@
 //! What is playing, from whichever app plays it.
 use crate::image::{self, Pixels};
 use crate::Post;
-use std::sync::mpsc::{channel, Sender};
+use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use windows::core::*;
 use windows::Foundation::TypedEventHandler;
 use windows::Media::Control::*;
@@ -153,6 +153,8 @@ impl Drop for Transport {
 }
 
 const TICKS: f64 = 1e7;
+/// How long a player may take to go where it was sent. Until then it still tells the old place.
+const SEEKS: Duration = Duration::from_millis(1500);
 
 fn cover(r: &IRandomAccessStreamReference) -> Option<Pixels> {
     let s = r.OpenReadAsync().ok()?.join().ok()?;
@@ -213,7 +215,7 @@ fn read(s: &Session, song: &(String, String, Option<Arc<Pixels>>), sources: usiz
         artist: song.1.clone(),
         cover: song.2.clone(),
         playing,
-        position: (t.Position()?.Duration as f64 / TICKS + age).max(0.0),
+        position: ((t.Position()?.Duration - t.StartTime()?.Duration) as f64 / TICKS + age).max(0.0),
         duration: end.max(0.0),
         at: Instant::now(),
         can_next: c.IsNextEnabled()?,
@@ -221,6 +223,35 @@ fn read(s: &Session, song: &(String, String, Option<Arc<Pixels>>), sources: usiz
         can_seek: c.IsPlaybackPositionEnabled()? && end > 0.0,
         sources,
     })
+}
+
+/// When the player last told its place.
+fn told(s: &Session) -> i64 {
+    s.GetTimelineProperties().and_then(|t| t.LastUpdatedTime()).map_or(0, |t| t.UniversalTime)
+}
+
+/// A jump, until the player tells its new place itself.
+struct Jump {
+    title: String,
+    since: Instant,
+    /// What `told` gave before.
+    told: i64,
+    /// Where the song is by our own count, and when that was.
+    place: f64,
+    at: Instant,
+}
+impl Jump {
+    fn waits(&self, title: &str, told: i64) -> bool {
+        self.title == title && (self.since.elapsed() < SEEKS || self.told == told)
+    }
+    /// Keep the place the song was sent to, as long as the player still tells the old one. `played` is whether it ran since the last look.
+    fn settle(&mut self, t: &mut Track, played: bool) {
+        self.place += if played { self.at.elapsed().as_secs_f64() } else { 0.0 };
+        self.at = Instant::now();
+        if (t.now() - self.place).abs() > 1.5 {
+            (t.position, t.at) = (self.place, self.at);
+        }
+    }
 }
 
 pub fn start(post: Post<Option<Track>>, post_players: Post<Vec<Player>>) -> Sender<Cmd> {
@@ -243,6 +274,7 @@ pub fn start(post: Post<Option<Track>>, post_players: Post<Vec<Player>>) -> Send
         let mut song = (String::new(), String::new(), None);
         let mut last: Option<Track> = None;
         let mut cmd = Cmd::Sessions;
+        let mut sought: Option<Jump> = None;
         let mut transports = Vec::new();
         let mut players = Vec::new();
         let mut sequence = 0;
@@ -290,7 +322,12 @@ pub fn start(post: Post<Option<Track>>, post_players: Post<Vec<Player>>) -> Send
                     Cmd::Toggle => s.TryTogglePlayPauseAsync().map(|_| ()),
                     Cmd::Next => s.TrySkipNextAsync().map(|_| ()),
                     Cmd::Prev => s.TrySkipPreviousAsync().map(|_| ()),
-                    Cmd::Seek(t) => s.TryChangePlaybackPositionAsync((t * TICKS) as i64).map(|_| ()),
+                    Cmd::Seek(t) => {
+                        let now = Instant::now();
+                        sought = Some(Jump { title: song.0.clone(), since: now, told: told(s), place: t, at: now });
+                        let start = s.GetTimelineProperties().and_then(|p| p.StartTime()).map_or(0, |d| d.Duration);
+                        s.TryChangePlaybackPositionAsync((t * TICKS) as i64 + start).map(|_| ())
+                    }
                     _ => Ok(()),
                 };
                 if cmd == Cmd::Song {
@@ -308,14 +345,24 @@ pub fn start(post: Post<Option<Track>>, post_players: Post<Vec<Player>>) -> Send
             } else {
                 song = Default::default();
             }
-            let now = watch.as_ref().and_then(|w| read(&w.session, &song, all.len()).ok()).filter(|t| !t.title.is_empty());
+            let mut now = watch.as_ref().and_then(|w| read(&w.session, &song, all.len()).ok()).filter(|t| !t.title.is_empty());
+            sought = sought.filter(|j| watch.as_ref().is_some_and(|w| j.waits(&song.0, told(&w.session))));
+            if let (Some(t), Some(j)) = (&mut now, &mut sought) {
+                j.settle(t, last.as_ref().is_some_and(|l| l.playing));
+            }
             if now != last {
                 last = now.clone();
                 post(now);
             }
-            cmd = match rx.recv() {
+            // After a jump, look again: the player may not have gone there at all.
+            let next = match &sought {
+                Some(j) if j.since.elapsed() < SEEKS => rx.recv_timeout(SEEKS.saturating_sub(j.since.elapsed())),
+                _ => rx.recv().map_err(|_| RecvTimeoutError::Disconnected),
+            };
+            cmd = match next {
                 Ok(c) => c,
-                Err(_) => break,
+                Err(RecvTimeoutError::Timeout) => Cmd::Changed,
+                Err(RecvTimeoutError::Disconnected) => break,
             };
             // Players announce every change several times over.
             while cmd == Cmd::Changed {
@@ -327,4 +374,72 @@ pub fn start(post: Post<Option<Track>>, post_players: Post<Vec<Player>>) -> Send
         }
     });
     tx
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_jump_does_not_snap_back() {
+        let track = |position| Track {
+            app: "Player".into(),
+            title: "Song".into(),
+            artist: String::new(),
+            cover: None,
+            playing: false,
+            position,
+            duration: 200.0,
+            at: Instant::now(),
+            can_next: true,
+            can_prev: true,
+            can_seek: true,
+            sources: 1,
+        };
+        let now = Instant::now();
+        let long_ago = now.checked_sub(SEEKS * 2).unwrap();
+        let mut jump = Jump { title: "Song".into(), since: now, told: 7, place: 30.0, at: now };
+        let mut old = track(150.0);
+        jump.settle(&mut old, false);
+        assert_eq!(old.now(), 30.0);
+        // What the player says itself is more exact.
+        let mut there = track(30.4);
+        jump.settle(&mut there, false);
+        assert_eq!(there.now(), 30.4);
+        // Time that was played counts, also when the song is paused by now.
+        jump.at = long_ago;
+        let mut paused = track(150.0);
+        jump.settle(&mut paused, true);
+        assert!((paused.now() - 33.0).abs() < 0.5);
+        // A slow player is waited for until it tells something new.
+        assert!(jump.waits("Song", 8) && !jump.waits("Another", 7));
+        jump.since = long_ago;
+        assert!(jump.waits("Song", 7) && !jump.waits("Song", 8));
+    }
+
+    /// Needs a player that shows "Essai curseur". It touches no other one.
+    #[test]
+    #[ignore]
+    fn a_real_player_goes_there() {
+        let (out, seen) = channel();
+        let tx = start(Arc::new(move |t| drop(out.send(t))), Arc::new(|_| {}));
+        let wait = Duration::from_secs(1);
+        for _ in 0..8 {
+            match seen.recv_timeout(wait) {
+                Ok(Some(t)) if t.title == "Essai curseur" => {
+                    println!("before {:.1} of {:.1}, can_seek {}", t.now(), t.duration, t.can_seek);
+                    for to in [120.0, 15.0] {
+                        tx.send(Cmd::Seek(to)).unwrap();
+                        let end = Instant::now() + Duration::from_secs(4);
+                        while let Ok(x) = seen.recv_timeout(end.saturating_duration_since(Instant::now())) {
+                            println!("to {to}: {:?}", x.map(|t| (t.title.clone(), t.now())));
+                        }
+                    }
+                    return;
+                }
+                _ => tx.send(Cmd::Other).unwrap(),
+            }
+        }
+        panic!("no such player");
+    }
 }

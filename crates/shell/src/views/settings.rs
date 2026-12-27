@@ -258,6 +258,9 @@ fn rows(l: &mut List, p: Page) {
                 l.pick(tr("Bar size"), "", picks!(cfg.bar.size, bar.size; tr("Small") => Amount::Small, tr("Normal") => Amount::Normal, tr("Large") => Amount::Large));
                 l.pick(tr("Island size"), "", picks!(cfg.bar.island_size, bar.island_size; tr("Small") => Amount::Small, tr("Normal") => Amount::Normal, tr("Large") => Amount::Large));
                 l.toggle(tr("Introduce new songs"), tr("The island opens for a moment with title and artist"), cfg.bar.island_songs, |c| c.bar.island_songs ^= true);
+                l.toggle(tr("Time and weather"), tr("The time next to the music, the weather when nothing plays, and how many notifications wait"), cfg.bar.island_clock, |c| {
+                    c.bar.island_clock ^= true
+                });
                 l.toggle(tr("Claude Code and Codex limits"), tr("The island shows them next to the music or the time"), cfg.bar.island_quota, |c| c.bar.island_quota ^= true);
                 l.toggle(tr("Show only what matters"), tr("Hides a full battery, and disks that have room"), cfg.bar.tidy, |c| c.bar.tidy ^= true);
             }
@@ -345,6 +348,7 @@ fn rows(l: &mut List, p: Page) {
             l.section(tr("Notifications"));
             l.toggle(tr("Do not disturb"), tr("New ones wait quietly in the home panel"), cfg.alerts.do_not_disturb, |c| c.alerts.do_not_disturb ^= true);
             l.toggle(tr("Show in the pill"), "", cfg.alerts.in_pill, |c| c.alerts.in_pill ^= true);
+            l.toggle(tr("Hide the banners of Windows"), tr("The pill shows the same. Calls and alarms stay, for their buttons"), cfg.alerts.hide_banners, |c| c.alerts.hide_banners ^= true);
             l.pick(tr("For how long"), "", picks!(cfg.alerts.seconds, alerts.seconds; tr("4 s") => 4, tr("6 s") => 6, tr("10 s") => 10, tr("20 s") => 20));
             l.toggle(tr("Offer login codes"), tr("A code from a message is one click from the clipboard"), cfg.alerts.codes, |c| c.alerts.codes ^= true);
             if cfg.alerts.codes {
@@ -366,7 +370,9 @@ fn rows(l: &mut List, p: Page) {
                 let (what, how, to) = super::home::blocked(st.notes_access);
                 l.button(what, how, tr("Open settings"), Act::Url(to.into()));
             }
-            l.button(tr("Windows shows its own banners too"), tr("You can switch them off there"), tr("Open settings"), Act::Url("ms-settings:notifications".into()));
+            if !cfg.alerts.hide_banners {
+                l.button(tr("Windows shows its own banners too"), tr("You can switch them off there"), tr("Open settings"), Act::Url("ms-settings:notifications".into()));
+            }
         }
         Page::Keys => {
             l.section(tr("Taken over from Windows"));

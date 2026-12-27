@@ -307,7 +307,7 @@ impl App {
         let b = Bitmap::new(p.w, p.h, p.bgra);
         self.st.icons.borrow_mut().insert(format!("{BIG}{path}"), Some(b.clone()));
         if self.st.toast.as_ref().is_some_and(|t| t.note.aumid.starts_with(SNIPPING)) {
-            self.st.toast = None;
+            self.st.next_toast();
         }
         // The old one makes room.
         if self.panel() == Some(&What::Shot) {

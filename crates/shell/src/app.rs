@@ -559,6 +559,7 @@ impl App {
         } else if (home && playing) || progress {
             self.after(Tick::Second, 1000);
         }
+        self.banners();
         // When does what the pill shows run out?
         let now = Instant::now();
         let ends = [self.st.volume_until, self.st.toast.as_ref().map(|t| t.until), self.st.code.as_ref().map(|c| c.until), self.st.shot.map(|s| s.until), self.st.track_until];
@@ -624,8 +625,13 @@ impl App {
             }
             Tick::Pill => {
                 let now = Instant::now();
+                let on_pill = self.st.toast.as_ref().is_some_and(|t| t.until <= now) && self.on_pill();
                 if self.st.toast.as_ref().is_some_and(|t| t.until <= now) {
-                    self.st.toast = None;
+                    // Nothing goes away while somebody is on it.
+                    match &mut self.st.toast {
+                        Some(t) if on_pill => t.until = now + Duration::from_millis(1200),
+                        _ => self.st.next_toast(),
+                    }
                 }
                 if self.st.code.as_ref().is_some_and(|c| c.until <= now) {
                     self.st.code = None;
@@ -1055,7 +1061,13 @@ impl App {
                 st.players = players;
                 self.dirty |= topic::PLAYERS;
             }
-            Msg::Track(t) => {
+            Msg::Track(mut t) => {
+                // While it is being dragged, the hand knows better where the song is.
+                if let (crate::input::Grab::Slide(Slide::Seek, ..), Some(t), Some(was)) = (&self.grab, &mut t, &st.track) {
+                    if t.title == was.title {
+                        (t.position, t.at) = (was.position, was.at);
+                    }
+                }
                 let new = t.as_ref().and_then(|t| t.cover.clone());
                 match new {
                     Some(p) => {
@@ -1142,6 +1154,7 @@ impl App {
                     self.instead_of_bubble();
                 }
             }
+            Msg::Windows(wins::Change::Banner) => self.to.notes(notify::Cmd::Look),
             Msg::Windows(wins::Change::Taskbar) => {
                 if !self.run.trial {
                     taskbar::cover();
@@ -1519,6 +1532,24 @@ impl App {
             wins::hide_bubble(self.bubble.0);
             self.volume_shown();
         }
+    }
+    /// Whether the banners of Windows are in the way: only while the pill really says the same.
+    fn banners(&mut self) {
+        let (a, b, quiet) = (&self.st.cfg.alerts, &self.st.cfg.bar, self.quiet());
+        let told = quiet || a.in_pill && (b.dynamic_island || b.order.contains(&Island::Pill));
+        let ours = a.hide_banners && told && self.to.notes.is_some() && self.st.notes_access == notify::Access::Open;
+        wins::NO_BANNERS.store(ours && !self.run.trial && !self.game, Relaxed);
+        if quiet {
+            self.st.waiting.clear();
+        }
+    }
+    /// Whether the pointer is on the pill.
+    fn on_pill(&self) -> bool {
+        let (px, py) = self.pointer();
+        self.screens.iter().filter(|s| s.side.shows(Island::Pill)).any(|s| {
+            let (x, y) = s.point(px - s.m.x, py - s.m.y);
+            s.island(Island::Pill).is_some_and(|r| r.contains(x, y))
+        })
     }
     fn take_keys(&self) {
         let g = &self.st.cfg.general;
@@ -2260,6 +2291,11 @@ impl App {
                 self.st.icons.borrow_mut().retain(|k, _| k.strip_prefix(FACE).is_none_or(|p| notes.iter().any(|n| n.face.as_ref().is_some_and(|f| f.path == p))));
                 let fresh: Vec<_> = self.st.notes.iter().filter(|n| new.contains(&n.id) && !self.st.cfg.alerts.muted.contains(&n.aumid)).cloned().collect();
                 for n in fresh.into_iter().rev() {
+                    if n.rings && wins::NO_BANNERS.load(Relaxed) {
+                        // Answering a call or stopping an alarm takes the buttons of Windows.
+                        wins::show_banner();
+                        continue;
+                    }
                     self.toast(n);
                 }
             }
@@ -2295,14 +2331,18 @@ impl App {
             }
         }
         if self.st.cfg.alerts.in_pill && !self.quiet() {
-            self.st.toast = Some(Toast { note: n, until: Instant::now() + secs, to: To::Sender });
+            self.st.tell(n, secs);
             self.dirty |= topic::NOTES;
         }
     }
     /// A message of our own.
     pub fn say(&mut self, title: &str, body: &str) {
-        let n = notify::Note { id: 0, app: smooth_core::APP.into(), aumid: String::new(), title: title.into(), body: body.into(), at: util::now(), face: None, link: None };
-        self.st.toast = Some(Toast { note: n, until: Instant::now() + Duration::from_secs(self.st.cfg.alerts.seconds as u64), to: To::Sender });
+        let n = notify::Note { id: 0, app: smooth_core::APP.into(), aumid: String::new(), title: title.into(), body: body.into(), at: util::now(), face: None, link: None, rings: false };
+        // This is an answer to something, so whatever else is on show goes on after it.
+        if let Some(t) = self.st.toast.take().filter(|t| t.note.id != 0 && t.until > Instant::now()) {
+            self.st.waiting.push_front(t);
+        }
+        self.st.toast = Some(Toast::new(n, Duration::from_secs(self.st.cfg.alerts.seconds as u64)));
         crate::uia::announce(self, &format!("{title} {body}"));
         self.dirty |= topic::NOTES;
     }
@@ -2387,7 +2427,7 @@ impl App {
                 let id = self.st.apps.iter().find(|a| a.target.eq_ignore_ascii_case(&exe)).map_or(exe, |a| a.id.clone());
                 if !self.st.cfg.alerts.muted.contains(&id) {
                     let app = self.st.app_name(&id);
-                    self.toast(notify::Note { id: 0, app, aumid: id, title, body, at: util::now(), face: None, link: None });
+                    self.toast(notify::Note { id: 0, app, aumid: id, title, body, at: util::now(), face: None, link: None, rings: false });
                 }
             }
         }

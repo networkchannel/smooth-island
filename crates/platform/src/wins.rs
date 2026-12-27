@@ -6,7 +6,7 @@ use smooth_core::layout::land;
 use smooth_core::{rect, Rect};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering::Relaxed};
 use std::time::{Duration, Instant};
 use windows::core::*;
 use windows::Win32::Foundation::*;
@@ -638,6 +638,48 @@ pub fn hide_bubble(h: isize) {
     }
 }
 
+/// Hide the banners Windows shows for notifications. Windows uses one window for all of them and shows it again
+/// by itself for the next one, so nothing has to be put back, however this process ends.
+pub static NO_BANNERS: AtomicBool = AtomicBool::new(false);
+/// The one on show may stay.
+static LET_BANNER: AtomicBool = AtomicBool::new(false);
+static BANNER: AtomicIsize = AtomicIsize::new(0);
+
+/// As wide as a banner, at a side of the work area, and not the notification center, which is as high as the screen.
+fn banner_place(r: RECT, work: RECT, dpi: u32) -> bool {
+    let wide = (r.right - r.left) * 96 / dpi.max(96) as i32;
+    (380..=412).contains(&wide) && (r.right == work.right || r.left == work.left) && (r.bottom - r.top) * 5 < (work.bottom - work.top) * 4
+}
+fn is_banner(h: HWND) -> bool {
+    if h.0 as isize == BANNER.load(Relaxed) {
+        return class(h) == CORE;
+    }
+    if class(h) != CORE {
+        return false;
+    }
+    unsafe {
+        let mut r = RECT::default();
+        let mut m = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+        let placed = GetWindowRect(h, &mut r).is_ok() && GetMonitorInfoW(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), &mut m).as_bool() && banner_place(r, m.rcWork, GetDpiForWindow(h));
+        if !placed || GetForegroundWindow() == h || !crate::util::process_path(pid(h)).is_some_and(|p| p.to_lowercase().ends_with(r"\shellexperiencehost.exe")) {
+            return false;
+        }
+    }
+    BANNER.store(h.0 as isize, Relaxed);
+    true
+}
+const CORE: &str = "Windows.UI.Core.CoreWindow";
+/// Bring back the banner that was just hidden, because it has buttons somebody needs.
+pub fn show_banner() {
+    let h = hwnd(BANNER.load(Relaxed));
+    if class(h) == CORE && !cloaked(h) {
+        LET_BANNER.store(true, Relaxed);
+        unsafe {
+            let _ = ShowWindowAsync(h, SW_SHOWNA);
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Change {
     /// Something appeared, disappeared, moved between desktops, was dropped somewhere or minimised.
@@ -650,6 +692,8 @@ pub enum Change {
     Taskbar,
     /// A window like the one Windows shows the volume in; which one.
     Bubble(isize),
+    /// Windows was about to show a notification, and was kept from it.
+    Banner,
 }
 
 /// Report `Change::Moved` as well.
@@ -668,6 +712,17 @@ thread_local! {
 pub fn watch(post: Post<Change>) {
     unsafe extern "system" fn hook(_: HWINEVENTHOOK, ev: u32, h: HWND, obj: i32, child: i32, _: u32, _: u32) {
         if obj != OBJID_WINDOW.0 || child != 0 || h.is_invalid() {
+            return;
+        }
+        if NO_BANNERS.load(Relaxed) && matches!(ev, EVENT_OBJECT_SHOW | EVENT_OBJECT_CLOAKED | EVENT_OBJECT_UNCLOAKED) && is_banner(h) {
+            if ev == EVENT_OBJECT_CLOAKED {
+                LET_BANNER.store(false, Relaxed);
+            } else if !LET_BANNER.load(Relaxed) {
+                unsafe {
+                    let _ = ShowWindowAsync(h, SW_HIDE);
+                }
+                tell(Change::Banner);
+            }
             return;
         }
         let what = match ev {
@@ -813,6 +868,17 @@ mod tests {
         assert!(!is_fullscreen_window("Chrome_WidgetWin_1", WS_THICKFRAME, false, screen, screen));
         assert!(!is_fullscreen_window("IslandWindow", WS_POPUP, false, screen, screen));
         assert!(!is_fullscreen_window("Windows.UI.Core.CoreWindow", WS_POPUP, false, screen, screen));
+    }
+    #[test]
+    fn a_banner_is_at_the_side_and_not_the_whole_height() {
+        let rect = |left, top, right, bottom| RECT { left, top, right, bottom };
+        let work = rect(0, 0, 1920, 1032);
+        assert!(banner_place(rect(1524, 871, 1920, 1032), work, 96));
+        assert!(banner_place(rect(1524, 1032, 1920, 1032), work, 96), "before it slides in");
+        assert!(banner_place(rect(3048, 1742, 3840, 2064), rect(0, 0, 3840, 2064), 192));
+        assert!(!banner_place(rect(999, 898, 1317, 1032), work, 96), "a jump list");
+        assert!(!banner_place(rect(1524, 0, 1920, 1032), work, 96), "the notification center");
+        assert!(!banner_place(rect(0, 0, 1, 1), work, 96));
     }
     #[test]
     fn a_bubble_is_small() {
