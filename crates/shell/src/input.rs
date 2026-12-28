@@ -542,6 +542,7 @@ impl App {
             Slide::App(exe) => {
                 for x in self.st.sound.sessions.iter_mut().filter(|x| x.exe == *exe) {
                     x.volume = v;
+                    x.muted = false;
                 }
                 let _ = self.to.audio.send(audio::Cmd::Session(exe.clone(), v));
                 self.dirty |= topic::SOUND;
@@ -618,7 +619,14 @@ impl App {
     fn wheel(&mut self, h: isize, delta: i32, sx: i32, sy: i32) {
         let Some(n) = self.index(h) else { return };
         let (x, y) = self.screens[n].desktop_point(sx, sy);
-        let Some((slot, _)) = self.screens[n].hit(&self.st, x, y) else { return };
+        let Some((slot, place)) = self.screens[n].hit(&self.st, x, y) else { return };
+        if let Some((spot, _)) = place.filter(|_| self.panel() == Some(&What::Home)).and_then(|p| self.screens[n].spot(slot, p)) {
+            if let Act::Slide(Slide::App(exe)) = &spot.act {
+                let v = (spot.value + delta as f32 / 120.0 * 0.02).clamp(0.0, 1.0);
+                self.slide_to(&Slide::App(exe.clone()), v);
+                return;
+            }
+        }
         if self.st.cfg.home.wheel_months && self.screens[n].surface(slot).is_some_and(|s| s.local(x, y).is_some_and(|(x, y)| s.page.calendar_at(x, y))) {
             let day = self.month_wheel.turn(self.st.day, delta, Instant::now());
             if day != self.st.day {
@@ -1101,6 +1109,15 @@ impl App {
                 self.st.sound.muted ^= true;
                 self.volume_shown();
             }
+            Key::Mic => match self.st.sound.mic {
+                Some(quiet) => {
+                    self.tell_mic = true;
+                    self.act(Act::Mic(!quiet), self.keyboard());
+                }
+                None => self.say(tr("Microphone"), tr("There is none")),
+            },
+            Key::Call(sound) => self.act(Act::Call(sound), self.keyboard()),
+            Key::Hush => self.act(Act::Hush(wins::foreground()), self.keyboard()),
             Key::Switch(back) => {
                 if self.st.switch.is_empty() {
                     self.windows();

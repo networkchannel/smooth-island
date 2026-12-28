@@ -120,8 +120,7 @@ fn island_height(st: &State, mode: IslandMode) -> f32 {
         IslandMode::Compact => 30.0,
         IslandMode::Rest => (42.0 * roomy(st).1).round(),
         IslandMode::Full => match st.pill() {
-            Pill::Media if st.track.as_ref().is_some_and(|t| t.duration > 0.0) => 96.0,
-            Pill::Media => 76.0,
+            Pill::Media => music_height(st) + others_height(st),
             Pill::Toast => 72.0,
             Pill::Code => 64.0,
             _ => 50.0,
@@ -413,12 +412,17 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                     f.text(&degrees(st, w.temp), 13.0 * k, 600, c.text);
                 });
             }
+            // Whoever is in a call reaches for it in a hurry, so it is a button of its own.
+            let quiet = st.sound.mic == Some(true);
+            if quiet || !st.in_use.microphone.is_empty() {
+                let act = if st.sound.mic.is_some() { Act::Mic(!quiet) } else { Act::Toggle(What::Quick(Quick::Main)) };
+                let app = st.in_use.microphone.first().map_or(String::new(), |m| tr("{} is listening").replace("{}", &st.app_name(m)));
+                chunk(f, st, if quiet { tr("Unmute microphone") } else { tr("Mute microphone") }, app, act, &mut |f| {
+                    f.icon(if quiet { g::MIC_OFF } else { g::MIC }, 14.0, if quiet { c.bad } else { c.warn })
+                });
+            }
             let now = format!("{}, {}", if st.net.name.is_empty() { tr("Not connected") } else { &st.net.name }, percent(st.sound.volume));
             chunk(f, st, tr("Quick settings"), now, Act::Toggle(What::Quick(Quick::Main)), &mut |f| {
-                if !st.in_use.microphone.is_empty() {
-                    f.icon(g::MIC, 13.0 * k, c.warn);
-                    f.gap(7.0 * k);
-                }
                 if !st.in_use.camera.is_empty() {
                     f.icon(g::CAMERA, 13.0 * k, c.good);
                     f.gap(7.0 * k);
@@ -961,6 +965,46 @@ fn song(ui: &mut Ui, st: &State, t: &smooth_platform::media::Track, r: Rect) {
         ui.text(&t.artist, rect(r.x, r.y + 16.0, r.w, 16.0), 11.5, 400, c.dim);
     }
 }
+/// The open island around a song, without what else plays.
+fn music_height(st: &State) -> f32 {
+    if st.track.as_ref().is_some_and(|t| t.duration > 0.0) {
+        96.0
+    } else {
+        76.0
+    }
+}
+/// One more player, in a list below the song.
+pub const PLAYER_H: f32 = 40.0;
+fn others_height(st: &State) -> f32 {
+    match st.others().len() {
+        0 => 0.0,
+        n => n as f32 * PLAYER_H + 8.0,
+    }
+}
+/// Everything else that plays: a click shows that one instead, the key at the end pauses it.
+pub fn players(ui: &mut Ui, mut a: Rect) {
+    use smooth_platform::media::{Button, Cmd};
+    let (st, c) = (ui.st, ui.c);
+    for p in st.others() {
+        let r = a.cut_top(PLAYER_H).inset(0.0, 2.0);
+        let name = st.player_name(&p.app);
+        ui.p.fill(r, 12.0, c.card);
+        ui.spot(r, &format!("{}: {name}", tr("Show")), 12.0, Act::Media(Cmd::Follow(p.key))).detail = p.title.clone();
+        let mut q = r.inset(8.0, 0.0);
+        ui.picture(&IconRef::App(p.app.clone()), q.cut_left(22.0).center(22.0, 22.0));
+        q.cut_left(9.0);
+        if p.can_play_pause {
+            let k = q.cut_right(28.0).center(26.0, 26.0);
+            let (glyph, label, b) = if p.playing { (g::PAUSE, tr("Pause"), Button::Pause) } else { (g::PLAY, tr("Play"), Button::Play) };
+            ui.icon_button(k, glyph, label, Act::Media(Cmd::Preview(p.key, b))).detail = name.clone();
+            q.cut_right(6.0);
+        }
+        let w = (ui.p.measure(&name, 11.5, 400).ceil() + 2.0).min(q.w * 0.4);
+        ui.right(&name, q.cut_right(w), 11.5, 400, c.dim);
+        q.cut_right(10.0);
+        ui.text(&p.title, q, 12.5, 600, if p.playing { c.text } else { c.dim });
+    }
+}
 /// The open island with a song: what it is, the keys, and the whole length of it to pick a place on.
 fn music(f: &mut Flow, st: &State, t: &smooth_platform::media::Track) {
     use smooth_platform::media::Cmd;
@@ -969,9 +1013,11 @@ fn music(f: &mut Flow, st: &State, t: &smooth_platform::media::Track) {
     let mc = on_black(music_color(st));
     let timed = t.duration > 0.0;
     let art = if timed { 68.0 } else { 54.0 };
+    let high = music_height(st);
+    let more = others_height(st) > 0.0;
     f.gap(if timed { 14.0 } else { 11.0 });
     f.add(art, |ui, r| {
-        let (r, round) = (r.center(art, art), 14.0);
+        let (r, round) = (rect(r.x, r.y, r.w, high).center(art, art), 14.0);
         match &st.cover {
             Some(k) => ui.p.image(&k.1, r, round, 1.0),
             None => ui.picture(&IconRef::App(t.app.clone()), r),
@@ -983,6 +1029,10 @@ fn music(f: &mut Flow, st: &State, t: &smooth_platform::media::Track) {
     // Group similar titles so the transport controls remain steady between tracks.
     let words = ((w / 32.0).ceil() * 32.0).clamp(160.0, 256.0);
     f.add(words + 12.0 + 20.0 + 12.0 + 3.0 * KEY + 4.0, |ui, r| {
+        if more {
+            players(ui, rect(r.x - art - 14.0, r.y + high - 4.0, r.w + art + 14.0, r.h - high));
+        }
+        let r = rect(r.x, r.y, r.w, high);
         let mut top = rect(r.x, r.y + if timed { 15.0 } else { (r.h - 34.0) / 2.0 }, r.w, 34.0);
         let under = top.bottom() + 9.0;
         song(ui, st, t, rect(top.x, top.y + 1.0, words, 32.0));
@@ -1051,13 +1101,21 @@ fn pill_content(f: &mut Flow, st: &State, monitor: isize, mode: IslandMode, cut:
                 let mc = music_color(st);
                 let (art, round) = if rest { (30.0 * high, 8.5 * high) } else { (21.0, 6.0) };
                 f.gap(if rest { 8.0 } else { 6.0 });
-                f.add(art, |ui, r| {
-                    let r = r.center(art, art);
+                let other = st.others().first().map(|p| p.app.clone()).filter(|_| st.cfg.bar.dynamic_island);
+                let second = if rest { 18.0 * high } else { 13.0 };
+                f.add(art + if other.is_some() { second * 0.55 } else { 0.0 }, |ui, r| {
+                    let r = rect(r.x, r.y, art, r.h).center(art, art);
                     match &st.cover {
                         Some(k) => ui.p.image(&k.1, r, round, 1.0),
                         None => ui.picture(&IconRef::App(t.app.clone()), r),
                     }
                     ui.p.stroke(r, round, 0.6, Color { r: 1.0, g: 1.0, b: 1.0, a: 0.14 });
+                    if let Some(app) = other {
+                        // Something else plays as well: its icon leans on the cover.
+                        let b = rect(r.right() - second * 0.5, r.bottom() - second + 1.0, second, second);
+                        ui.p.circle(b.cx(), b.cy(), second * 0.5 + 1.5, Color::BLACK);
+                        ui.picture(&IconRef::App(app), b.center(second * 0.8, second * 0.8));
+                    }
                 });
                 // The song fills the middle. Where there is little room its name gets shorter, then
                 // what is at the end goes one by one, and the name last.

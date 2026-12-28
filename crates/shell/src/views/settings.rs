@@ -15,7 +15,9 @@ pub const W: f32 = 880.0;
 pub const H: f32 = 620.0;
 const NAV: f32 = 216.0;
 const ROW_PAD: f32 = 16.0;
-const ROW_RADIUS: f32 = 14.0;
+const ROW_RADIUS: f32 = 12.0;
+/// Between a row and the edge of its card.
+const EDGE: f32 = 4.0;
 
 fn page(p: Page) -> (char, &'static str) {
     match p {
@@ -67,7 +69,7 @@ pub fn draw(ui: &mut Ui, p: Page) {
     a.cut_top(8.0);
     // Measure the page by laying it out without painting.
     let h = {
-        let mut l = List { ui, a: rect(0.0, 0.0, a.w, 1e5), dry: true };
+        let mut l = List { ui, a: rect(0.0, 0.0, a.w, 1e5), dry: true, open: false, groups: vec![] };
         rows(&mut l, p);
         1e5 - l.a.h
     };
@@ -76,20 +78,46 @@ pub fn draw(ui: &mut Ui, p: Page) {
 
 pub fn body(ui: &mut Ui, p: Page) {
     let a = ui.p.area();
-    rows(&mut List { ui, a, dry: false }, p);
+    // First only to see how far each section reaches, as its card lies below all of it.
+    let groups = {
+        let mut l = List { ui, a, dry: true, open: false, groups: vec![] };
+        rows(&mut l, p);
+        l.groups
+    };
+    groups.iter().for_each(|r| ui.card(*r));
+    rows(&mut List { ui, a, dry: false, open: false, groups: vec![] }, p);
 }
 
 struct List<'u, 'a, 'p> {
     ui: &'u mut Ui<'a, 'p>,
     a: Rect,
     dry: bool,
+    /// Whether the next row belongs to the card of the one before.
+    open: bool,
+    groups: Vec<Rect>,
 }
 
 type Pick<'x> = (&'x str, bool, Change);
 
 impl List<'_, '_, '_> {
+    /// The place for a row, `h` high, in the card of its section.
+    fn place(&mut self, h: f32) -> Rect {
+        let r = self.a.cut_top(h);
+        match self.groups.last_mut().filter(|_| self.open) {
+            Some(all) => {
+                all.h += h;
+                if !self.dry {
+                    self.ui.p.fill(rect(r.x + ROW_PAD, r.y - 0.5, r.w - 2.0 * ROW_PAD, 1.0), 0.0, self.ui.c.line);
+                }
+            }
+            None => self.groups.push(r),
+        }
+        self.open = true;
+        r.inset(EDGE, 3.0)
+    }
     fn section(&mut self, s: &str) {
-        self.a.cut_top(8.0);
+        self.open = false;
+        self.a.cut_top(10.0);
         let r = self.a.cut_top(28.0);
         if !self.dry {
             self.ui.text(s, r.inset(4.0, 0.0), 12.5, 600, self.ui.c.dim);
@@ -97,16 +125,15 @@ impl List<'_, '_, '_> {
     }
     /// Inline controls use the padded content area. A switch uses the entire card.
     fn row(&mut self, title: &str, sub: &str, ctl: f32) -> Option<Rect> {
-        self.card(title, sub, ctl).map(|r| r.inset(ROW_PAD, 0.0))
+        self.card(title, sub, ctl).map(|r| r.inset(ROW_PAD - EDGE, 0.0))
     }
     fn card(&mut self, title: &str, sub: &str, ctl: f32) -> Option<Rect> {
-        let r = self.a.cut_top(if sub.is_empty() { 50.0 } else { 62.0 }).inset(0.0, 3.0);
+        let r = self.place(if sub.is_empty() { 48.0 } else { 60.0 });
         if self.dry {
             return None;
         }
         let c = self.ui.c;
-        self.ui.p.fill(r, ROW_RADIUS, c.card);
-        let q = r.inset(ROW_PAD, 0.0);
+        let q = r.inset(ROW_PAD - EDGE, 0.0);
         let w = q.w - ctl - 14.0;
         if sub.is_empty() {
             self.ui.text(title, rect(q.x, q.y, w, q.h), 13.5, 400, c.text);
@@ -121,7 +148,7 @@ impl List<'_, '_, '_> {
     }
     fn switch(&mut self, title: &str, sub: &str, on: bool, act: Act) {
         if let Some(r) = self.card(title, sub, 44.0) {
-            self.ui.toggle(r, ROW_PAD, ROW_RADIUS, on, title, act);
+            self.ui.toggle(r, ROW_PAD - EDGE, ROW_RADIUS, on, title, act);
         }
     }
     fn pick(&mut self, title: &str, sub: &str, items: &[Pick]) {
@@ -162,6 +189,7 @@ impl List<'_, '_, '_> {
         }
     }
     fn note(&mut self, s: &str) {
+        self.open = false;
         let w = self.a.w - 8.0;
         let h = self.ui.p.shared().measure(s, 12.5, 400, Some(w)).1;
         let r = self.a.cut_top(h + 12.0);
@@ -456,6 +484,8 @@ fn rows(l: &mut List, p: Page) {
                 cfg.general.clips_key,
                 |c| c.general.clips_key ^= true,
             );
+            l.section(tr("Sound and calls"));
+            l.toggle(tr("Quick mute"), tr("Works in every app, also in games"), cfg.general.call_keys, |c| c.general.call_keys ^= true);
             l.section(tr("All shortcuts"));
             for (k, t) in [
                 ("Win", tr("Start and search")),
@@ -466,6 +496,10 @@ fn rows(l: &mut List, p: Page) {
                 ("Win + B", tr("Apps in the background")),
                 ("Win + V", tr("What you copied")),
                 ("Win + Ctrl + V", tr("Sound")),
+                ("Win + Alt + K", tr("Microphone on or off")),
+                ("Win + Alt + D", tr("Microphone in Discord on or off")),
+                ("Win + Alt + H", tr("All sound in Discord on or off")),
+                ("Win + Alt + A", tr("Sound of the app in front on or off")),
                 ("Alt + Tab", tr("Switch windows")),
                 ("Ctrl + ↵", tr("Open a result as administrator")),
                 ("Esc", tr("Close")),
@@ -621,13 +655,12 @@ const EXAMPLE: &str = r#"{"name": "Budget", "windows": [{"label": "Tokens", "use
 const SPARKLE_PROJECT_URL: &str = "https://github.com/lowserzeditexe-lab/Sparkle";
 
 fn sparkle_colors_row(l: &mut List, selected: &[SparkleTheme]) {
-    let r = l.a.cut_top(108.0).inset(0.0, 3.0);
+    let r = l.place(108.0);
     if l.dry {
         return;
     }
     let c = l.ui.c;
-    l.ui.p.fill(r, ROW_RADIUS, c.card);
-    let q = r.inset(ROW_PAD, 0.0);
+    let q = r.inset(ROW_PAD - EDGE, 0.0);
     let title = tr("Sparkle themes");
     let count = format!("{} / 4", selected.len());
     let badge = rect(q.right() - 48.0, r.y + 10.0, 48.0, 22.0);
@@ -689,13 +722,12 @@ fn sparkle_colors_row(l: &mut List, selected: &[SparkleTheme]) {
 }
 
 fn sparkle_direction_row(l: &mut List, current: u16) {
-    let r = l.a.cut_top(92.0).inset(0.0, 3.0);
+    let r = l.place(92.0);
     if l.dry {
         return;
     }
     let c = l.ui.c;
-    l.ui.p.fill(r, ROW_RADIUS, c.card);
-    let q = r.inset(ROW_PAD, 0.0);
+    let q = r.inset(ROW_PAD - EDGE, 0.0);
     let title = tr("Direction");
     let dirs: [(u16, &str); 8] = [(0, tr("Up")), (45, tr("Up right")), (90, tr("Right")), (135, tr("Down right")), (180, tr("Down")), (225, tr("Down left")), (270, tr("Left")), (315, tr("Up left"))];
     let snapped = ((current + 22) / 45 * 45) % 360;

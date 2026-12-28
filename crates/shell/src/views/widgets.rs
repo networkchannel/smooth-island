@@ -7,6 +7,7 @@ use smooth_core::date::{Date, DAY};
 use smooth_core::i18n::{capital, plural, span, tr, weekday, weekday_short};
 use smooth_core::usage::{seats, Plan, Window};
 use smooth_core::{rect, Rect};
+use smooth_platform::discord::{Action, Voice};
 use smooth_platform::media::{Button, Cmd, Player};
 use smooth_platform::stats::{By, Gpu};
 use smooth_platform::wins::Win;
@@ -18,7 +19,8 @@ const LINE_H: f32 = 36.0;
 /// The parts of the graphics card, and its memory.
 const PARTS: f32 = 62.0;
 const VRAM: f32 = 58.0;
-const TRANSPORT: f32 = 44.0;
+/// A row of buttons below the windows of an app.
+const KEYS: f32 = 44.0;
 /// One window among those of an app.
 pub const PREVIEW: (f32, f32) = (230.0, 170.0);
 
@@ -29,8 +31,8 @@ pub fn size(st: &State, ctx: Ctx, w: &What) -> (f32, f32) {
         What::Windows(id) => {
             let n = st.windows_on(id, ctx.monitor).len().max(1);
             let cols = n.min(4) as f32;
-            let keys = if preview_player(st, id).is_some() { TRANSPORT } else { 0.0 };
-            (cols * 236.0 + 20.0, (n.div_ceil(4) as f32 * 176.0 + 20.0 + keys).min(max))
+            let rows = preview_player(st, id).is_some() as u8 + !st.discord_on(id, ctx.monitor).is_empty() as u8;
+            (cols * 236.0 + 20.0, (n.div_ceil(4) as f32 * 176.0 + 20.0 + rows as f32 * KEYS).min(max))
         }
         What::Widget(i) => match i {
             Island::Memory | Island::Cpu | Island::Gpu => {
@@ -566,10 +568,15 @@ fn app_windows(ui: &mut Ui, id: &str) {
     let mut area = ui.p.area();
     let player = preview_player(st, id);
     if let Some(p) = player {
-        let keys = area.cut_bottom(TRANSPORT).offset(0.0, -10.0);
+        let keys = area.cut_bottom(KEYS).offset(0.0, -10.0);
         let cmd = |b| Cmd::Preview(p.key, b);
         let toggle = if p.playing { Button::Pause } else { Button::Play };
         super::home::transport_keys(ui, keys, p.playing, p.can_prev.then(|| cmd(Button::Previous)), p.can_play_pause.then(|| cmd(toggle)), p.can_next.then(|| cmd(Button::Next)));
+    }
+    let calls = st.discord_on(id, ui.ctx.monitor);
+    if !calls.is_empty() {
+        let keys = area.cut_bottom(KEYS).offset(0.0, -10.0);
+        call_keys(ui, keys, st.discord.filter(|v| calls.contains(&v.window)));
     }
     let rows = list.len().div_ceil(4).max(1);
     let step = ((area.h - 20.0) / rows as f32).min(176.0);
@@ -581,6 +588,32 @@ fn app_windows(ui: &mut Ui, id: &str) {
         }
         ui.spot(r, &w.title, 15.0, Act::Window(w.hwnd)).role = Role::Radio(on);
         preview(ui, w, r, true, player);
+    }
+}
+/// Mute and deafen in Discord. As long as it does not say how they are, there is nothing to press.
+fn call_keys(ui: &mut Ui, keys: Rect, voice: Option<Voice>) {
+    let c = ui.c;
+    let row = keys.center(112.0, 32.0).columns(2, 8.0);
+    for (r, (action, glyph)) in row.into_iter().zip([(Action::Mute, g::MIC), (Action::Deafen, g::HEADPHONES)]) {
+        let Some(v) = voice else {
+            ui.p.fill(r, 16.0, c.card);
+            ui.p.icon(glyph, r, 15.0, c.faint);
+            continue;
+        };
+        let on = v.on(action);
+        let col = if on { c.bad } else { c.text };
+        ui.p.fill(r, 16.0, if on { c.bad.alpha(0.18) } else { c.track });
+        ui.p.icon(glyph, r, 15.0, col);
+        if on {
+            ui.p.line((r.cx() - 7.5, r.cy() - 7.5), (r.cx() + 7.5, r.cy() + 7.5), 1.8, col);
+        }
+        let name = match (action, on) {
+            (Action::Mute, false) => tr("Mute in Discord"),
+            (Action::Mute, true) => tr("Unmute in Discord"),
+            (Action::Deafen, false) => tr("Deafen in Discord"),
+            (Action::Deafen, true) => tr("Undeafen in Discord"),
+        };
+        ui.spot(r, name, 16.0, Act::Discord(v.window, action, !on)).role = Role::Toggle(on);
     }
 }
 /// The name of a window and what it looks like now. `closes`: with a button for that.
@@ -670,7 +703,7 @@ mod tests {
         st.owner.insert(1, "Player".into());
         st.wins.push(Win { hwnd: 1, title: "Other.exe".into(), aumid: "Player.Id".into(), exe: r"C:\Apps\Player.exe".into(), pid: 1, minimized: false, monitor: 1 });
         for (key, app) in [(1, "Other.exe"), (2, "player.EXE")] {
-            st.players.push(Player { key, app: app.into(), playing: key == 1, can_play_pause: true, can_prev: false, can_next: false });
+            st.players.push(Player { key, title: String::new(), app: app.into(), playing: key == 1, can_play_pause: true, can_prev: false, can_next: false });
         }
         st
     }
@@ -722,9 +755,66 @@ mod tests {
         let what = What::Windows("Player".into());
         let height = size(&st, ctx, &what).1;
         st.cfg.home.media = false;
-        assert_eq!(height, size(&st, ctx, &what).1 + TRANSPORT);
+        assert_eq!(height, size(&st, ctx, &what).1 + KEYS);
         st.cfg.home.media = true;
         ctx.h = 300.0;
         assert_eq!(size(&st, ctx, &what).1, 210.0);
+    }
+
+    /// What can be pressed in the preview of an app, as name and action.
+    fn pressed(st: &State, id: &str) -> Vec<(String, Act)> {
+        use windows::Win32::System::WinRT::*;
+        let queue = DispatcherQueueOptions { dwSize: size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_STA };
+        let _queue = unsafe { CreateDispatcherQueueController(queue) }.unwrap();
+        let gfx = smooth_compose::Gfx::new().unwrap();
+        let (ctx, what) = (Ctx { w: 1366.0, h: 768.0, monitor: 1, apps: 1 }, What::Windows(id.into()));
+        let (w, h) = size(st, ctx, &what);
+        let mut spots = vec![];
+        gfx.offscreen(w as u32, h as u32, 1.0, |p| {
+            let mut ui = Ui::new(p, st, ctx);
+            draw(&mut ui, &what);
+            spots = ui.out.spots;
+        })
+        .unwrap();
+        let below = spots.iter().find(|s| matches!(s.act, Act::Window(_))).unwrap().r.bottom();
+        for s in spots.iter().filter(|s| matches!(s.act, Act::Discord(..))) {
+            assert!(s.r.y >= below && s.r.bottom() <= h && s.r.x >= 0.0 && s.r.right() <= w, "{:?} is not below the window", s.r);
+        }
+        spots.into_iter().map(|s| (s.label, s.act)).collect()
+    }
+
+    #[test]
+    fn discord_can_be_muted_below_its_window() {
+        let mut st = example();
+        st.owner.insert(3, "Discord".into());
+        st.wins.push(Win { hwnd: 3, exe: r"C:\L\Discord\app-1.0.9275\Discord.exe".into(), aumid: "com.squirrel.Discord.Discord".into(), ..st.wins[0].clone() });
+        let calls = |st: &State, id: &str| -> Vec<_> { pressed(st, id).into_iter().filter_map(|(name, a)| if let Act::Discord(w, a, on) = a { Some((name, w, a, on)) } else { None }).collect() };
+        // Nothing is known yet: the place is kept, but there is nothing to press.
+        assert_eq!(calls(&st, "Discord"), []);
+        st.discord = Some(Voice { window: 3, muted: false, deafened: true });
+        assert_eq!(calls(&st, "Discord"), [("Mute in Discord".into(), 3, Action::Mute, true), ("Undeafen in Discord".into(), 3, Action::Deafen, false)]);
+        // Another app keeps what it had, and what is known of another window is not shown for this one.
+        assert_eq!(calls(&st, "Player"), []);
+        assert!(pressed(&st, "Player").iter().any(|s| matches!(s.1, Act::Media(Cmd::Preview(2, Button::Play)))));
+        st.discord = Some(Voice { window: 4, muted: false, deafened: false });
+        assert_eq!(calls(&st, "Discord"), []);
+    }
+
+    #[test]
+    fn discord_keeps_the_controls_of_what_it_plays() {
+        let mut st = example();
+        st.wins[0].exe = r"C:\L\Discord.exe".into();
+        let (ctx, what) = (Ctx { w: 1366.0, h: 768.0, monitor: 1, apps: 1 }, What::Windows("Player".into()));
+        st.players[1].app = "Player.Id".into();
+        st.discord = Some(Voice { window: 1, muted: true, deafened: false });
+        let names: Vec<_> = pressed(&st, "Player").into_iter().map(|s| s.0).collect();
+        assert!(["Play", "Unmute in Discord", "Deafen in Discord"].iter().all(|n| names.iter().any(|x| x == n)), "{names:?}");
+        let both = size(&st, ctx, &what).1;
+        st.players.clear();
+        assert_eq!(size(&st, ctx, &what).1, both - KEYS);
+        st.discord = None;
+        assert_eq!(size(&st, ctx, &what).1, both - KEYS, "it does not grow once the switches are found");
+        st.wins[0].exe = "msedge.exe".into();
+        assert_eq!(size(&st, ctx, &what).1, both - 2.0 * KEYS);
     }
 }

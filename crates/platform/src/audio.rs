@@ -2,6 +2,7 @@
 #![allow(non_snake_case)] // for `IPolicyConfig`, whose names are not ours
 use crate::util::{process_path, take};
 use crate::Post;
+use smooth_core::mic::{muted, Mics};
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
 use std::time::Duration;
@@ -30,21 +31,27 @@ pub struct Session {
 pub struct Sound {
     pub volume: f32,
     pub muted: bool,
+    /// Whether all microphones are muted; `None` when there is none.
+    pub mic: Option<bool>,
     /// Id of the output in use; empty when there is none.
     pub device: String,
     pub devices: Vec<Device>,
     pub sessions: Vec<Session>,
 }
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub enum Cmd {
     Refresh,
     Volume(f32),
     /// Change by hundredths.
     Step(i32),
     ToggleMute,
+    /// Mute every microphone, or let them hear again.
+    Mic(bool),
     Device(String),
     Session(String, f32),
     SessionMute(String, bool),
+    /// Mute a program, given by its path or the id of an app from the Store, or let it be heard again. Tells which it was; `None` if it makes no sound.
+    Hush(String, Post<Option<bool>>),
     /// Keep the per-app list fresh; only while someone is looking at it.
     Watch(bool),
 }
@@ -143,6 +150,22 @@ fn devices(e: &IMMDeviceEnumerator) -> Result<Vec<Device>> {
     }
 }
 
+/// What each active microphone is switched with. This does not listen to any of them.
+fn microphones(e: &IMMDeviceEnumerator) -> Result<Vec<(String, IMMDevice)>> {
+    unsafe {
+        let c = e.EnumAudioEndpoints(eCapture, DEVICE_STATE_ACTIVE)?;
+        (0..c.GetCount()?).map(|i| c.Item(i).and_then(|d| Ok((take(d.GetId()?), d)))).collect()
+    }
+}
+
+/// Whether a program is the one with this path, or part of the app from the Store with this id. Such an id is
+/// `Name_publisher!App`, and the folder of the app `Name_version_architecture__publisher`.
+fn belongs(exe: &str, to: &str) -> bool {
+    let Some((name, publisher)) = to.split_once('!').and_then(|(family, _)| family.rsplit_once('_')) else { return exe.eq_ignore_ascii_case(to) };
+    let (name, publisher) = (format!("{name}_").to_lowercase(), format!("__{publisher}").to_lowercase());
+    exe.to_lowercase().split('\\').any(|folder| folder.starts_with(&name) && folder.ends_with(&publisher))
+}
+
 type Control = (IAudioSessionControl2, ISimpleAudioVolume, String);
 fn controls(d: &IMMDevice) -> Result<Vec<Control>> {
     unsafe {
@@ -235,6 +258,8 @@ pub fn start(post: Post<Sound>) -> Sender<Cmd> {
         let _ = e.RegisterEndpointNotificationCallback(&on_device);
         let mut open: Option<(IMMDevice, IAudioEndpointVolume, String)> = None;
         let mut last = Sound::default();
+        let mut inputs: Vec<(String, IAudioEndpointVolume)> = vec![];
+        let mut mics = Mics::default();
         let mut watch = false;
         let mut next = Cmd::Refresh;
         // Taken from the queue, but not yet its turn.
@@ -251,6 +276,25 @@ pub fn start(post: Post<Sound>) -> Sender<Cmd> {
                         let _ = v.RegisterControlChangeNotify(&on_volume);
                         open = Some((d, v, id.clone()));
                     }
+                }
+            }
+            let there = microphones(&e).unwrap_or_default();
+            if !there.iter().map(|m| &m.0).eq(inputs.iter().map(|m| &m.0)) {
+                for (_, v) in inputs.drain(..) {
+                    let _ = v.UnregisterControlChangeNotify(&on_volume);
+                }
+                for (id, d) in there {
+                    if let Ok(v) = d.Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None) {
+                        let _ = v.RegisterControlChangeNotify(&on_volume);
+                        inputs.push((id, v));
+                    }
+                }
+            }
+            let heard = |inputs: &[(String, IAudioEndpointVolume)]| -> Vec<(String, bool)> { inputs.iter().map(|(id, v)| (id.clone(), v.GetMute().is_ok_and(|m| m.as_bool()))).collect() };
+            if let Cmd::Mic(mute) = &next {
+                let list = mics.set(&heard(&inputs), *mute);
+                for (_, v) in inputs.iter().filter(|m| list.contains(&m.0)) {
+                    let _ = v.SetMute(*mute, std::ptr::null());
                 }
             }
             if let Some((d, v, _)) = &open {
@@ -280,8 +324,18 @@ pub fn start(post: Post<Sound>) -> Sender<Cmd> {
                             let _ = s.SetMute(*m, std::ptr::null());
                         }
                     }
+                    Cmd::Hush(exe, told) => {
+                        let all = controls(d).unwrap_or_default();
+                        let own: Vec<_> = all.iter().filter(|c| belongs(&c.2, exe)).map(|c| &c.1).collect();
+                        // Some of them may be muted already: then the rest is meant.
+                        let mute = own.iter().any(|s| !s.GetMute().is_ok_and(|m| m.as_bool()));
+                        let done = own.iter().filter(|s| s.SetMute(mute, std::ptr::null()).is_ok()).count();
+                        told((done > 0).then_some(mute));
+                    }
                     _ => {}
                 }
+            } else if let Cmd::Hush(_, told) = &next {
+                told(None);
             }
             match &next {
                 Cmd::Device(id) => {
@@ -295,7 +349,7 @@ pub fn start(post: Post<Sound>) -> Sender<Cmd> {
                 Cmd::Watch(w) => watch = *w,
                 _ => {}
             }
-            let mut now = Sound { device: id, devices: devices(&e).unwrap_or_default(), ..Default::default() };
+            let mut now = Sound { device: id, devices: devices(&e).unwrap_or_default(), mic: muted(&heard(&inputs)), ..Default::default() };
             if let Some((d, v, _)) = &open {
                 now.volume = v.GetMasterVolumeLevelScalar().unwrap_or(0.0);
                 now.muted = v.GetMute().is_ok_and(|m| m.as_bool());
@@ -541,6 +595,13 @@ fn fft(re: &mut [f32], im: &mut [f32]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn sound_belongs_to_a_program_or_to_an_app_from_the_store() {
+        let player = r"C:\Program Files\WindowsApps\Microsoft.ZuneMusic_11.2_x64__8wekyb3d8bbwe\Microsoft.Media.Player.exe";
+        assert!(belongs(player, "Microsoft.ZuneMusic_8wekyb3d8bbwe!Microsoft.ZuneMusic") && belongs(player, &player.to_uppercase()));
+        assert!(!belongs(player, "Microsoft.Zune_8wekyb3d8bbwe!App") && !belongs(player, "Microsoft.ZuneMusic_other!App"));
+        assert!(!belongs(r"C:\Apps\Player.exe", r"C:\Apps\Other.exe") && !belongs("", "A_b!App"));
+    }
     #[test]
     fn a_tone_lights_up_its_band() {
         for (hz, band) in [(90.0, 0), (250.0, 1), (700.0, 2), (2000.0, 3), (6000.0, 4)] {

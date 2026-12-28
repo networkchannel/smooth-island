@@ -135,7 +135,11 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
     let island = |s: &str| Island::ALL.iter().copied().find(|i| format!("{i:?}").to_lowercase() == s);
     Some(vec![match name {
         "bar" => return Some(vec![]),
-        "home" => What::Home,
+        "home" => {
+            st.apps.iter_mut().find(|a| a.id == "MSEdge").unwrap().target = r"C:\Apps\msedge.exe".into();
+            st.sound.sessions.push(os::audio::Session { exe: r"C:\Apps\msedge.exe".into(), volume: 0.65, muted: false, playing: true });
+            What::Home
+        }
         "month" => {
             st.month = true;
             st.tab = Tab::Todo;
@@ -208,13 +212,32 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
         "windows" => What::Windows("Notes".into()),
         "media-preview" | "media-paused" => {
             let id = "MSEdge";
-            st.players.push(os::media::Player { key: 1, app: id.into(), playing: name == "media-preview", can_play_pause: true, can_prev: true, can_next: true });
+            st.players.push(os::media::Player { key: 1, title: String::new(), app: id.into(), playing: name == "media-preview", can_play_pause: true, can_prev: true, can_next: true });
             st.owner.insert(401, id.into());
             st.wins.push(os::wins::Win { hwnd: 401, title: "Northern Lights – The Quiet Hours".into(), aumid: id.into(), exe: String::new(), pid: 1, minimized: true, monitor: 1 });
             What::Windows(id.into())
         }
+        "discord" | "discord-muted" | "discord-waiting" | "discord-media" => {
+            let id = "Discord";
+            let muted = name == "discord-muted";
+            st.discord = (name != "discord-waiting").then_some(os::discord::Voice { window: 501, muted, deafened: muted });
+            if name == "discord-media" {
+                st.players.push(os::media::Player { key: 1, title: String::new(), app: id.into(), playing: true, can_play_pause: true, can_prev: true, can_next: true });
+            }
+            st.owner.insert(501, id.into());
+            st.wins.push(os::wins::Win { hwnd: 501, title: "General - Discord".into(), aumid: id.into(), exe: "Discord.exe".into(), pid: 1, minimized: true, monitor: 1 });
+            What::Windows(id.into())
+        }
         "carried" => What::Carried(61),
         "quick" => What::Quick(Quick::Main),
+        "quick-muted" => {
+            st.sound.mic = Some(true);
+            What::Quick(Quick::Main)
+        }
+        "bar-muted" => {
+            st.sound.mic = Some(true);
+            return Some(vec![]);
+        }
         "tray-quick" | "tray-pins" | "tray-bar" => {
             for (id, label) in [
                 ("Microsoft.Windows.Explorer", "Explorer"),
@@ -274,7 +297,21 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             Some(("settings", p)) => What::Settings(page(p)?),
             Some(("widget", i)) => What::Widget(island(i)?),
             Some(("pill", mode)) => {
-                if mode != "music" {
+                if mode == "music2" {
+                    st.players = [("Notes", "Morning radio", true), ("MSEdge", "How bridges are built", true)]
+                        .iter()
+                        .zip(2..)
+                        .map(|((app, title, playing), key)| os::media::Player {
+                            key,
+                            app: app.to_string(),
+                            title: title.to_string(),
+                            playing: *playing,
+                            can_play_pause: true,
+                            can_prev: false,
+                            can_next: false,
+                        })
+                        .collect();
+                } else if mode != "music" {
                     st.track = None;
                 }
                 let soon = Instant::now() + Duration::from_secs(60);
@@ -718,6 +755,7 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
     st.sound = os::audio::Sound {
         volume: 0.62,
         muted: false,
+        mic: Some(false),
         device: "a".into(),
         devices: vec![dev("a", "Headphones", true), dev("b", "Desk speakers", false)],
         sessions: vec![ses(r"C:\Windows\explorer.exe", 0.8, false), ses(r"C:\Windows\notepad.exe", 0.4, true), ses("", 0.5, false)],

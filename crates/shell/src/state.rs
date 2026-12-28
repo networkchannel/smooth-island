@@ -180,6 +180,8 @@ pub enum Act {
     ShowDesktop,
     CloseWindow(isize),
     Media(os::media::Cmd),
+    /// Mute or deafen in that window of Discord: on or off.
+    Discord(isize, os::discord::Action, bool),
     Timer(i64),
     Focus,
     TimerPause,
@@ -225,7 +227,13 @@ pub enum Act {
     Output(String),
     Mixer,
     Mute,
+    /// Mute all microphones, or none.
+    Mic(bool),
     MuteApp(String, bool),
+    /// Mute the app with this window, or let it be heard again.
+    Hush(isize),
+    /// The microphone in Discord, or with `true` all of its sound.
+    Call(bool),
     Mode(os::power::Mode),
     Plan(u128),
     Tray(usize),
@@ -459,6 +467,9 @@ impl IslandContext {
     }
 }
 
+/// How long a paused player stays in the list of what plays.
+const HELD: Duration = Duration::from_secs(30);
+
 pub struct State {
     pub cfg: Config,
     pub look: os::util::SystemLook,
@@ -488,6 +499,10 @@ pub struct State {
 
     pub track: Option<os::media::Track>,
     pub players: Vec<os::media::Player>,
+    /// Players that were paused in our list. They stay there a while, so that they can go on.
+    pub held: Vec<(u64, Instant)>,
+    /// The switches of Discord, while its windows are looked at.
+    pub discord: Option<os::discord::Voice>,
     pub cover: Option<(Arc<Pixels>, Rc<Bitmap>, Option<Color>)>,
     pub levels: [f32; os::audio::BANDS],
     pub sound: os::audio::Sound,
@@ -590,6 +605,8 @@ impl State {
             wanted: Default::default(),
             track: None,
             players: vec![],
+            held: vec![],
+            discord: None,
             cover: None,
             levels: Default::default(),
             sound: Default::default(),
@@ -769,6 +786,27 @@ impl State {
         } else {
             own
         }
+    }
+    /// What else plays next to the track on show.
+    pub fn others(&self) -> Vec<&os::media::Player> {
+        let Some(t) = &self.track else { return vec![] };
+        let held = |k| self.held.iter().any(|h| h.0 == k && h.1.elapsed() < HELD);
+        let mut v: Vec<_> = self.players.iter().filter(|p| !p.app.eq_ignore_ascii_case(&t.app) && !p.title.is_empty() && (p.playing || held(p.key))).collect();
+        v.truncate(3);
+        v
+    }
+    /// What a player is called.
+    pub fn player_name(&self, app: &str) -> String {
+        let windows = self.wins.iter().filter_map(|w| Some((self.owner.get(&w.hwnd)?.as_str(), w.aumid.as_str(), w.exe.as_str())));
+        self.app_name(smooth_core::tasks::media_owner(app, windows).unwrap_or(app))
+    }
+    /// The windows of Discord, front to back.
+    pub fn discord(&self) -> Vec<isize> {
+        self.wins.iter().filter(|w| os::discord::is_client(&w.exe)).map(|w| w.hwnd).collect()
+    }
+    /// Those of an app on a screen that are Discord's own.
+    pub fn discord_on(&self, id: &str, monitor: isize) -> Vec<isize> {
+        self.windows_on(id, monitor).iter().filter(|w| os::discord::is_client(&w.exe)).map(|w| w.hwnd).collect()
     }
     /// Short-lived overlays always have priority. Edge sampling only needs
     /// this check, without scanning the agenda and agents every time.
@@ -982,6 +1020,34 @@ mod tests {
             assert_eq!((v.len(), v[0].0, v[0].1), (1, day.at(0), day.add(1).at(0)));
         }
         assert!(st.agenda(d.add(2)).is_empty());
+    }
+    #[test]
+    fn what_else_plays_is_listed_and_can_go_on() {
+        let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None });
+        let player = |key, app: &str, title: &str, playing| os::media::Player { key, app: app.into(), title: title.into(), playing, can_play_pause: true, can_prev: false, can_next: false };
+        st.players = vec![player(1, "Spotify.exe", "Song", true), player(2, "Browser", "Video", true), player(3, "Chat", "", true), player(4, "Radio", "Talk", false)];
+        let keys = |st: &State| st.others().iter().map(|p| p.key).collect::<Vec<_>>();
+        assert!(keys(&st).is_empty(), "there is no song to put them next to");
+        st.track = Some(os::media::Track {
+            app: "spotify.exe".into(),
+            title: "Song".into(),
+            artist: String::new(),
+            cover: None,
+            playing: true,
+            position: 0.0,
+            duration: 0.0,
+            at: Instant::now(),
+            can_next: true,
+            can_prev: true,
+            can_seek: false,
+            sources: 4,
+        });
+        assert_eq!(keys(&st), [2]);
+        // Paused from the list: it stays, or it could not go on from there.
+        st.players[1].playing = false;
+        assert!(keys(&st).is_empty());
+        st.held.push((2, Instant::now()));
+        assert_eq!(keys(&st), [2]);
     }
     #[test]
     fn island_yields_immediately_and_waits_for_a_stable_gap() {

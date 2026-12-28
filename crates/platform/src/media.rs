@@ -30,6 +30,10 @@ pub struct Track {
     pub sources: usize,
 }
 impl Track {
+    /// A video in a chat, say: it comes from nobody and leads nowhere. Windows takes it for a player like any other.
+    pub fn is_clip(&self) -> bool {
+        self.artist.is_empty() && !self.can_next && !self.can_prev
+    }
     pub fn now(&self) -> f64 {
         let p = self.position + if self.playing { self.at.elapsed().as_secs_f64() } else { 0.0 };
         if self.duration > 0.0 {
@@ -68,6 +72,8 @@ pub enum Cmd {
     Other,
     Players,
     Preview(u64, Button),
+    /// Follow this player from now on.
+    Follow(u64),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -83,6 +89,7 @@ pub enum Button {
 pub struct Player {
     pub key: u64,
     pub app: String,
+    pub title: String,
     pub playing: bool,
     pub can_play_pause: bool,
     pub can_prev: bool,
@@ -94,16 +101,21 @@ struct Transport {
     app: String,
     session: Session,
     token: i64,
+    named: i64,
 }
 impl Transport {
     fn new(key: u64, session: Session, tx: &Sender<Cmd>) -> Result<Self> {
         let app = session.SourceAppUserModelId()?.to_string();
-        let tx = tx.clone();
+        let (tx, song) = (tx.clone(), tx.clone());
         let token = session.PlaybackInfoChanged(&TypedEventHandler::new(move |_, _| {
             let _ = tx.send(Cmd::Players);
             Ok(())
         }))?;
-        Ok(Self { key, app, session, token })
+        let named = session.MediaPropertiesChanged(&TypedEventHandler::new(move |_, _| {
+            let _ = song.send(Cmd::Players);
+            Ok(())
+        }))?;
+        Ok(Self { key, app, session, token, named })
     }
 
     fn state(&self) -> Result<Player> {
@@ -113,6 +125,7 @@ impl Transport {
         Ok(Player {
             key: self.key,
             app: self.app.clone(),
+            title: self.session.TryGetMediaPropertiesAsync().and_then(|p| p.join()).and_then(|p| p.Title()).map(|t| t.to_string()).unwrap_or_default(),
             playing,
             can_play_pause: c.IsPlayPauseToggleEnabled()? || if playing { c.IsPauseEnabled()? } else { c.IsPlayEnabled()? },
             can_prev: c.IsPreviousEnabled()?,
@@ -149,6 +162,7 @@ impl Transport {
 impl Drop for Transport {
     fn drop(&mut self) {
         let _ = self.session.RemovePlaybackInfoChanged(self.token);
+        let _ = self.session.RemoveMediaPropertiesChanged(self.named);
     }
 }
 
@@ -254,6 +268,13 @@ impl Jump {
     }
 }
 
+/// Like `Track::is_clip`, for one that is not followed yet.
+fn is_clip(s: &Session) -> bool {
+    let leads = || s.GetPlaybackInfo()?.Controls().and_then(|c| Ok(c.IsNextEnabled()? || c.IsPreviousEnabled()?));
+    let artist = || s.TryGetMediaPropertiesAsync()?.join()?.Artist();
+    !leads().unwrap_or(false) && artist().is_ok_and(|a: windows::core::HSTRING| a.is_empty())
+}
+
 pub fn start(post: Post<Option<Track>>, post_players: Post<Vec<Player>>) -> Sender<Cmd> {
     let (tx, rx) = channel();
     let own = tx.clone();
@@ -308,8 +329,17 @@ pub fn start(post: Post<Option<Track>>, post_players: Post<Vec<Player>>) -> Send
                 let at = watch.as_ref().and_then(|w| all.iter().position(|s| name(s) == name(&w.session))).unwrap_or(0);
                 picked = Some(name(&all[(at + 1) % all.len()]));
             }
-            if matches!(cmd, Cmd::Sessions | Cmd::Other) || watch.is_none() {
-                let chosen = picked.as_ref().and_then(|p| all.iter().find(|s| name(s) == *p).cloned()).or_else(|| m.GetCurrentSession().ok());
+            if let Cmd::Follow(key) = cmd {
+                picked = transports.iter().find(|p| p.key == key).map(|p| p.app.clone()).or(picked);
+            }
+            if matches!(cmd, Cmd::Sessions | Cmd::Other | Cmd::Players | Cmd::Follow(_)) || watch.is_none() {
+                let chosen = picked.as_ref().and_then(|p| all.iter().find(|s| name(s) == *p).cloned()).or_else(|| {
+                    // Music that is paused comes before a clip that was just played somewhere.
+                    let now = m.GetCurrentSession().ok()?;
+                    let playing = now.GetPlaybackInfo().and_then(|i| i.PlaybackStatus()).is_ok_and(|s| s == GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing);
+                    let music = if !playing && is_clip(&now) { all.iter().find(|s| !is_clip(s)).cloned() } else { None };
+                    Some(music.unwrap_or(now))
+                });
                 let same = matches!((&watch, &chosen), (Some(w), Some(c)) if w.session == *c);
                 if !same {
                     watch = chosen.and_then(|c| Watch::new(c, &own).ok());
@@ -350,6 +380,8 @@ pub fn start(post: Post<Option<Track>>, post_players: Post<Vec<Player>>) -> Send
             if let (Some(t), Some(j)) = (&mut now, &mut sought) {
                 j.settle(t, last.as_ref().is_some_and(|l| l.playing));
             }
+            // Once it is over there is nothing to come back to.
+            let now = now.filter(|t| t.playing || !t.is_clip() || picked.as_ref() == Some(&t.app));
             if now != last {
                 last = now.clone();
                 post(now);
@@ -441,5 +473,25 @@ mod tests {
             }
         }
         panic!("no such player");
+    }
+    #[test]
+    fn a_clip_comes_from_nobody_and_leads_nowhere() {
+        let track = |artist: &str, can_next: bool| Track {
+            app: "x".into(),
+            title: "x".into(),
+            artist: artist.into(),
+            cover: None,
+            playing: false,
+            position: 0.0,
+            duration: 0.0,
+            at: Instant::now(),
+            can_next,
+            can_prev: false,
+            can_seek: false,
+            sources: 1,
+        };
+        assert!(track("", false).is_clip());
+        assert!(!track("Somebody", false).is_clip(), "a radio station has no next");
+        assert!(!track("", true).is_clip(), "a file in a playlist can have no artist");
     }
 }

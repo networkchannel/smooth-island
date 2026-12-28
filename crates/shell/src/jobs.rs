@@ -25,6 +25,9 @@ pub enum Msg {
     Key(os::keys::Key),
     Track(Option<os::media::Track>),
     Players(Vec<os::media::Player>),
+    Discord(os::discord::Update),
+    /// An app was muted, or is heard again; `None` if it makes no sound.
+    Hushed(String, Option<bool>),
     Levels([f32; os::audio::BANDS]),
     Sound(os::audio::Sound),
     Net(os::net::Net),

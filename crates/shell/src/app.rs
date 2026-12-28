@@ -131,6 +131,7 @@ struct Passing {
 pub struct Services {
     pub audio: Sender<audio::Cmd>,
     pub media: Sender<media::Cmd>,
+    pub discord: Sender<os::discord::Cmd>,
     pub net: Sender<net::Cmd>,
     /// While something needs them.
     pub notes: Option<Sender<notify::Cmd>>,
@@ -228,6 +229,11 @@ pub struct App {
     visible: bool,
     /// The player whose sound moves the bars.
     listening: Option<String>,
+    /// The windows of Discord whose switches are on show.
+    calling: Vec<isize>,
+    /// The microphones were switched with a key, so say what came of it.
+    pub tell_mic: bool,
+    watching_audio: bool,
     used: (String, i64),
     /// The last notification shown, and when.
     said: (String, Instant),
@@ -301,6 +307,7 @@ impl App {
         let to = Services {
             audio: audio::start(link.post(Msg::Sound)),
             media: media::start(link.post(Msg::Track), link.post(Msg::Players)),
+            discord: os::discord::start(link.post(Msg::Discord)),
             net: net::start(link.post(Msg::Net)),
             notes: st.cfg.reads_notifications().then(|| notify::start(link.post(Msg::Notes))),
             light: power::brightness(link.post(Msg::Screens)),
@@ -357,6 +364,9 @@ impl App {
             game: false,
             visible: true,
             listening: None,
+            calling: vec![],
+            tell_mic: false,
+            watching_audio: false,
             used: (String::new(), util::now()),
             said: (String::new(), Instant::now()),
             failed: 0,
@@ -557,8 +567,31 @@ impl App {
         } else if !stats {
             self.cancel(Tick::Stats);
         }
+        let mut calling = match &self.shown.panel {
+            Some(Panel { what: What::Windows(id), monitor, .. }) => self.st.discord_on(id, *monitor),
+            _ => vec![],
+        };
+        // Their order changes with every click on one of them.
+        calling.sort_unstable();
+        if calling != self.calling {
+            // What was seen the last time may no longer be true.
+            self.st.discord = None;
+            self.calling.clone_from(&calling);
+            let _ = self.to.discord.send(os::discord::Cmd::Watch(calling));
+        }
+        // Only enumerate audio sessions while per-app controls are visible.
+        let watch = match self.panel() {
+            Some(What::Quick(Quick::Sound)) => true,
+            Some(What::Quick(Quick::Main)) => self.st.mixer,
+            Some(What::Home) => self.st.cfg.home.media && self.st.track.is_some(),
+            _ => false,
+        };
+        if watch != self.watching_audio {
+            self.watching_audio = watch;
+            let _ = self.to.audio.send(audio::Cmd::Watch(watch));
+        }
         // The second hand: a running timer, or a song that is being looked at.
-        let home = self.shown.panel.as_ref().is_some_and(|p| p.what == What::Home);
+        let home = self.panel() == Some(&What::Home);
         let playing = self.st.track.as_ref().is_some_and(|t| t.playing);
         let progress = playing
             && self.visible
@@ -1088,7 +1121,28 @@ impl App {
             Msg::Key(k) => self.key(k),
             Msg::Players(players) => {
                 st.players = players;
-                self.dirty |= topic::PLAYERS;
+                self.dirty |= topic::PLAYERS | topic::MEDIA;
+            }
+            Msg::Discord(u) => {
+                // It may have been on its way when the preview closed.
+                st.discord = u.voice.filter(|v| self.calling.contains(&v.window));
+                self.dirty |= topic::DISCORD;
+                if u.failed {
+                    self.say("Discord", tr("That did not work"));
+                } else if let Some((a, on)) = u.now {
+                    use os::discord::Action;
+                    let what = match (a, on) {
+                        (Action::Mute, true) => tr("Microphone muted"),
+                        (Action::Mute, false) => tr("Microphone on"),
+                        (Action::Deafen, true) => tr("Sound muted"),
+                        (Action::Deafen, false) => tr("Sound on"),
+                    };
+                    self.say("Discord", what);
+                }
+            }
+            Msg::Hushed(name, on) => {
+                let what = on.map_or(tr("Plays no sound right now"), |on| if on { tr("Sound muted") } else { tr("Sound on") });
+                self.say(&name, what);
             }
             Msg::Track(mut t) => {
                 // While it is being dragged, the hand knows better where the song is.
@@ -1126,9 +1180,13 @@ impl App {
                 // While a slider is being dragged it knows better.
                 let mine = matches!(&self.grab, crate::input::Grab::Slide(Slide::Volume | Slide::App(_), ..));
                 if !mine && st.sound != s {
+                    let mic = s.mic.filter(|_| st.sound.mic != s.mic);
                     let turned = st.sound.device == s.device && (st.sound.volume, st.sound.muted) != (s.volume, s.muted);
                     st.sound = s;
                     self.dirty |= topic::SOUND;
+                    if let Some(quiet) = mic.filter(|_| std::mem::take(&mut self.tell_mic)) {
+                        self.say(tr("Microphone"), if quiet { tr("Microphone muted") } else { tr("Microphone on") });
+                    }
                     if turned && self.bubble.1.volume(Instant::now()) {
                         self.instead_of_bubble();
                     }
@@ -1601,7 +1659,10 @@ impl App {
         let clips = g.clips_key && self.st.cfg.feeds.clipboard;
         keys::CLIPS.store(on && clips, Relaxed);
         keys::NOTES.store(on && self.st.cfg.home.notifications, Relaxed);
-        if win_only || alt_tab || on && (g.win_key || g.media_keys || clips) {
+        // Muting matters most in a game.
+        let calls = !self.run.trial && g.call_keys;
+        keys::CALLS.store(calls, Relaxed);
+        if win_only || alt_tab || calls || on && (g.win_key || g.media_keys || clips) {
             keys::start(self.link.post(Msg::Key));
         } else {
             keys::stop();
@@ -2278,8 +2339,6 @@ impl App {
     /// Have ready what a panel is going to show.
     fn prepare(&mut self, w: &What) {
         self.st.mixer = false;
-        let watch = matches!(w, What::Quick(Quick::Sound));
-        let _ = self.to.audio.send(audio::Cmd::Watch(watch));
         match w {
             What::Start => {
                 self.st.category = None;
@@ -2350,7 +2409,6 @@ impl App {
         if matches!(p.what, What::Welcome(_)) && !self.st.cfg.general.welcomed {
             self.set(|c| c.general.welcomed = true);
         }
-        let _ = self.to.audio.send(audio::Cmd::Watch(false));
         self.focus = None;
         self.soft = false;
         self.switch_cursor = None;

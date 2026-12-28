@@ -427,6 +427,24 @@ pub fn fullscreen(h: isize) -> Option<isize> {
         is_fullscreen_window(&class(w), style, IsZoomed(w).as_bool(), r, i.rcMonitor).then_some(m.0 as isize)
     }
 }
+/// The program that a window shows. The frame of an app from the Store belongs to Windows; what is inside is its own.
+pub fn program(h: isize) -> Option<String> {
+    let outer = pid(hwnd(h));
+    let path = process_path(outer)?;
+    if !file_stem(&path).eq_ignore_ascii_case("ApplicationFrameHost") {
+        return Some(path);
+    }
+    unsafe {
+        let mut child = None;
+        while let Ok(c) = FindWindowExW(Some(hwnd(h)), child, None, None) {
+            if pid(c) != outer {
+                return process_path(pid(c));
+            }
+            child = Some(c);
+        }
+    }
+    None
+}
 /// Whether a window is maximised over its whole monitor, frame and all, and the monitor it fills.
 pub fn fills(h: isize) -> Option<isize> {
     unsafe {

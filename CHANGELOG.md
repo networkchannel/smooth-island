@@ -3,6 +3,32 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Smooth: what they will notice, in plain words.
 
+## 0.6.108
+
+### New
+
+- Mute in a hurry, from any app and also in a game: *Win+Alt+K* for the microphone, *Win+Alt+D* for your microphone in Discord, *Win+Alt+H* for all
+  sound in Discord, *Win+Alt+A* for the app in front. The Dynamic Island says what came of it. *Settings* → *Shortcuts* switches them off.
+- One button mutes every microphone: in quick settings, in the bar while an app is listening, and in the search. It stays red as long as nobody can
+  hear you. By [daviddimi](https://github.com/fursonek/smooth/pull/436).
+- Hover over Discord on the bar to mute or deafen there, without leaving what you are doing. By
+  [GM-galibmahin](https://github.com/fursonek/smooth/pull/844).
+- The music card has the volume of its player. By [andrushikk](https://github.com/fursonek/smooth/pull/582).
+- A right click on an open app in the bar mutes its sound.
+- When several things play at once, the Dynamic Island shows it: the icon of the second one leans on the cover, and the open island lists the others.
+  Each can be paused there, and a click puts it in front. The home panel has the same list.
+
+### Better
+
+- A cleaner look all over: the rows of a settings section share one card with fine lines between them, and what belongs together in quick settings,
+  the home panel, sound and power stands in a card of its own.
+- On a low screen the list of the home panel gets shorter, so that the calendar below it stays whole.
+
+### Fixed
+
+- A video that was only previewed, in a chat for example, no longer stays in the island once it is paused. By
+  [Canpake59](https://github.com/fursonek/smooth/pull/1222).
+
 ## 0.6.107
 
 ### Fixed

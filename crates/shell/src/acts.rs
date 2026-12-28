@@ -11,7 +11,7 @@ use smooth_core::removal::Remove;
 use smooth_core::stash::StashKind;
 use smooth_core::store::{OwnEvent, Todo};
 use smooth_core::{quickadd, Rect};
-use smooth_platform::{apps, audio, clipboard, media, net, notify, power, taskbar, tray, util, wallpaper, wins};
+use smooth_platform::{apps, audio, clipboard, discord, media, net, notify, power, taskbar, tray, util, wallpaper, wins};
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::RECT;
 
@@ -154,7 +154,17 @@ impl App {
                         self.dirty |= topic::MEDIA;
                     }
                 }
+                if let media::Cmd::Preview(key, media::Button::Pause) = c {
+                    self.st.held.retain(|h| h.0 != key);
+                    self.st.held.push((key, Instant::now()));
+                }
                 let _ = self.to.media.send(c);
+            }
+            Act::Discord(window, action, on) => {
+                // Automatic checks leave the calls of the user alone.
+                if !self.run.hands_off {
+                    let _ = self.to.discord.send(discord::Cmd::Set(window, action, on, Instant::now()));
+                }
             }
             Act::Timer(s) => self.timer(s, false),
             Act::Focus => self.timer(self.st.cfg.home.focus_minutes * 60, true),
@@ -343,13 +353,32 @@ impl App {
             }
             Act::Mixer => {
                 self.st.mixer ^= true;
-                let _ = self.to.audio.send(audio::Cmd::Watch(self.st.mixer));
                 self.dirty |= topic::SOUND;
             }
             Act::Mute => {
                 self.st.sound.muted ^= true;
                 let _ = self.to.audio.send(audio::Cmd::ToggleMute);
                 self.dirty |= topic::SOUND;
+            }
+            // Shown only once it is true: somebody relies on not being heard.
+            Act::Mic(mute) => {
+                let _ = self.to.audio.send(audio::Cmd::Mic(mute));
+            }
+            Act::Hush(window) => {
+                // While it is minimised, an app from the Store is known only by its id.
+                let id = || self.st.wins.iter().find(|w| w.hwnd == window).map(|w| w.aumid.clone()).filter(|a| !a.is_empty());
+                let Some(exe) = wins::program(window).or_else(id) else { return };
+                let name = self.st.owner.get(&window).map_or_else(|| util::file_stem(&exe), |id| self.st.app_name(id));
+                let post = self.link.post(|m| m);
+                let _ = self.to.audio.send(audio::Cmd::Hush(exe, std::sync::Arc::new(move |on| post(crate::jobs::Msg::Hushed(name.clone(), on)))));
+            }
+            Act::Call(sound) => {
+                let (windows, action) = (self.st.discord(), if sound { discord::Action::Deafen } else { discord::Action::Mute });
+                if windows.is_empty() {
+                    self.say("Discord", tr("Open its window first"));
+                } else if !self.run.hands_off {
+                    let _ = self.to.discord.send(discord::Cmd::Flip(windows, action, Instant::now()));
+                }
             }
             Act::MuteApp(exe, on) => {
                 for s in self.st.sound.sessions.iter_mut().filter(|s| s.exe == exe) {

@@ -11,6 +11,7 @@ pub mod i18n;
 pub mod ics;
 pub mod layout;
 pub mod looks;
+pub mod mic;
 pub mod night_light;
 pub mod notes;
 pub mod quickadd;

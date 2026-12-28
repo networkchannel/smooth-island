@@ -268,6 +268,8 @@ pub struct General {
     pub media_keys: bool,
     /// Win+V opens our list of copied things.
     pub clips_key: bool,
+    /// Win+Alt+K, D, H and A mute the microphone, Discord and the app in front.
+    pub call_keys: bool,
     pub clock: Clock,
     pub clock_seconds: bool,
     pub week_starts_monday: bool,
@@ -577,6 +579,7 @@ impl Default for General {
             alt_tab: true,
             media_keys: true,
             clips_key: true,
+            call_keys: true,
             clock: Clock::Auto,
             clock_seconds: false,
             week_starts_monday: true,

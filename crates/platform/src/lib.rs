@@ -7,6 +7,7 @@ pub mod apps;
 pub mod audio;
 pub mod behind;
 pub mod clipboard;
+pub mod discord;
 pub mod files;
 pub mod frames;
 pub mod image;

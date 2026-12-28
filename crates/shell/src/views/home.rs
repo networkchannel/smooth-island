@@ -11,6 +11,8 @@ use smooth_platform::notify::Access;
 
 const W: f32 = 456.0;
 const PAD: f32 = 18.0;
+/// Between the edge of a card and what is in it.
+const BOX: f32 = 10.0;
 const LIST: f32 = 186.0;
 
 fn tabs(st: &State) -> Vec<Tab> {
@@ -39,27 +41,46 @@ fn agenda_height(st: &State) -> f32 {
     }
 }
 
-pub fn size(st: &State, ctx: Ctx) -> (f32, f32) {
+/// The players next to the one on show, within its card.
+fn others_height(st: &State) -> f32 {
+    match st.others().len() {
+        0 => 0.0,
+        n => n as f32 * super::bar::PLAYER_H + 8.0,
+    }
+}
+/// How high it would like to be.
+fn wanted(st: &State) -> (f32, f32) {
     let h = &st.cfg.home;
     let mut y = PAD + 50.0 + 12.0;
     if h.media && st.track.is_some() {
-        y += 116.0 + 10.0;
+        y += 116.0 + others_height(st) + 10.0;
     }
     if h.timer {
         y += 52.0 + 10.0;
     }
     if tab(st).is_some() {
-        y += 36.0 + 10.0 + LIST + 10.0;
+        y += BOX * 2.0 + 36.0 + 10.0 + LIST + 10.0;
     }
     if h.calendar {
-        y += 34.0 + 22.0 + weeks(st) as f32 * 40.0 + 8.0 + agenda_height(st) + 8.0 + 40.0 + PAD - 4.0;
+        y += 34.0 + 22.0 + weeks(st) as f32 * 40.0 + 8.0 + agenda_height(st) + 8.0 + 40.0 + BOX * 2.0 + 10.0;
     }
-    (W, y.min(ctx.h - 24.0))
+    (W, y + PAD - 10.0)
 }
 
+/// On a low screen the list gives way first: it scrolls anyway.
+fn list_room(st: &State, high: f32) -> f32 {
+    (LIST - (wanted(st).1 - high).max(0.0)).max(LIST * 0.55).round()
+}
+pub fn size(st: &State, ctx: Ctx) -> (f32, f32) {
+    let (w, h) = wanted(st);
+    let most = ctx.h - 24.0;
+    let list = if tab(st).is_some() { LIST - list_room(st, most) } else { 0.0 };
+    (w, (h - list).min(most))
+}
 pub fn draw(ui: &mut Ui) {
     let (st, c) = (ui.st, ui.c);
     let h = &st.cfg.home;
+    let list_h = list_room(st, ui.p.area().h);
     let mut a = ui.p.area().inset(PAD, PAD);
     let mut head = a.cut_top(50.0);
     a.cut_top(12.0);
@@ -80,7 +101,7 @@ pub fn draw(ui: &mut Ui) {
     ui.text(&capital(&long_date(st.today())), rect(head.x, head.y + 28.0, head.w, 18.0), 12.5, 400, c.dim);
 
     if h.media && st.track.is_some() {
-        media(ui, a.cut_top(116.0));
+        media(ui, a.cut_top(116.0 + others_height(st)));
         a.cut_top(10.0);
     }
     if h.timer {
@@ -99,10 +120,12 @@ pub fn draw(ui: &mut Ui) {
                 (if n > 0 { format!("{name}  {n}") } else { name.to_string() }, t == on, Act::Tab(t))
             })
             .collect();
-        ui.segments(a.cut_top(36.0), &items);
+        let all = a.cut_top(BOX * 2.0 + 36.0 + 10.0 + list_h);
         a.cut_top(10.0);
-        let mut list = a.cut_top(LIST);
-        a.cut_top(10.0);
+        ui.card(all);
+        let mut list = all.inset(BOX, BOX);
+        ui.segments(list.cut_top(36.0), &items);
+        list.cut_top(10.0);
         if on == Tab::Todo {
             ui.field(list.cut_bottom(36.0), Field::Todo, tr("Add a to-do"), Some(g::ADD), 13.0);
             list.cut_bottom(6.0);
@@ -126,7 +149,9 @@ pub fn draw(ui: &mut Ui) {
         }
     }
     if h.calendar {
-        calendar(ui, a);
+        let all = a.cut_top(34.0 + 22.0 + weeks(st) as f32 * 40.0 + 8.0 + agenda_height(st) + 8.0 + 40.0 + BOX * 2.0);
+        ui.card(all);
+        calendar(ui, all.inset(BOX, BOX));
     }
 }
 
@@ -157,6 +182,9 @@ fn media(ui: &mut Ui, r: Rect) {
     let tint = music_color(st);
     let open = player_target(st, &t.app);
     ui.p.fill_gradient(r, 18.0, &[(0.0, tint.alpha(0.26)), (1.0, tint.alpha(0.07))], true);
+    let mut whole = r;
+    let r = whole.cut_top(116.0);
+    super::bar::players(ui, whole.inset(10.0, 0.0));
     let mut a = r.inset(12.0, 12.0);
     let cover = a.cut_left(92.0);
     match &st.cover {
@@ -188,7 +216,11 @@ fn media(ui: &mut Ui, r: Rect) {
     let mut keys = a.cut_bottom(32.0);
     let now = t.now();
     if t.duration > 0.0 {
-        let line = rect(a.x, a.y + 3.0, a.w, 14.0);
+        let duration = countdown(t.duration as i64);
+        let width = (ui.p.measure(&duration, 11.5, 400) + 12.0).clamp(42.0, 76.0);
+        ui.text(&countdown(now as i64), a.cut_left(width), 11.5, 400, c.dim);
+        ui.right(&duration, a.cut_right(width), 11.5, 400, c.dim);
+        let line = rect(a.x, a.y + 2.0, a.w, 16.0);
         let bar = rect(line.x, line.cy() - 2.0, line.w, 4.0);
         let v = (now / t.duration) as f32;
         ui.p.fill(bar, 2.0, c.track);
@@ -200,12 +232,55 @@ fn media(ui: &mut Ui, r: Rect) {
             s.glow = None;
             s.value = v;
         }
-        let w = 56.0;
-        ui.text(&countdown(now as i64), keys.cut_left(w), 11.5, 400, c.dim);
-        ui.right(&countdown(t.duration as i64), keys.cut_right(w), 11.5, 400, c.dim);
     }
     use smooth_platform::media::Cmd;
-    transport_keys(ui, keys, t.playing, t.can_prev.then_some(Cmd::Prev), Some(Cmd::Toggle), t.can_next.then_some(Cmd::Next));
+    transport_keys(ui, keys.cut_left(128.0), t.playing, t.can_prev.then_some(Cmd::Prev), Some(Cmd::Toggle), t.can_next.then_some(Cmd::Next));
+    keys.cut_left(12.0);
+    music_volume(ui, keys, &t.app);
+}
+
+fn player_session<'a>(st: &'a State, source: &str) -> Option<&'a smooth_platform::audio::Session> {
+    let app = st.apps.iter().find(|a| a.id.eq_ignore_ascii_case(source));
+    let package = app.map_or("", |a| a.place.trim_end_matches('\\'));
+    let windows = st.wins.iter().flat_map(|w| {
+        let owner = st.owner.get(&w.hwnd).map_or("", String::as_str);
+        [(w.aumid.as_str(), w.exe.as_str()), (owner, w.exe.as_str())]
+    });
+    let apps = windows.chain(app.map(|a| (a.id.as_str(), a.target.as_str())));
+    let paths = st.sound.sessions.iter().map(|s| s.exe.as_str());
+    let exe = smooth_core::tasks::media_audio(source, paths, apps, package)?;
+    st.sound.sessions.iter().find(|s| s.exe == exe)
+}
+
+fn music_volume(ui: &mut Ui, mut r: Rect, source: &str) {
+    let (st, c) = (ui.st, ui.c);
+    let Some(s) = player_session(st, source) else {
+        let button = r.inset(0.0, 2.0);
+        ui.p.fill(button, 14.0, c.track);
+        ui.center(tr("Volume mixer"), button, 12.0, 600, c.text);
+        ui.spot(button, tr("Volume mixer"), 14.0, Act::Open(What::Quick(Quick::Sound)));
+        return;
+    };
+    let name = st.app_name(&s.exe);
+    let level = s.volume.clamp(0.0, 1.0);
+    let glyph = if s.muted { g::MUTE } else { g::VOLUME[(level * 3.0).ceil() as usize] };
+    let label = format!("{} · {name}", if s.muted { tr("Unmute") } else { tr("Mute") });
+    let button = ui.icon_button(r.cut_left(30.0).center(28.0, 28.0), glyph, &label, Act::MuteApp(s.exe.clone(), !s.muted));
+    button.tip = Some(label);
+    button.role = Role::Toggle(s.muted);
+    let ink = if s.muted { c.faint } else { c.text };
+    ui.right(&super::bar::percent(level), r.cut_right(38.0), 11.5, 500, ink);
+    let line = r.inset(5.0, 4.0);
+    let x = line.x + line.w * level;
+    ui.p.fill(rect(line.x, line.cy() - 2.0, line.w, 4.0), 2.0, c.track);
+    ui.p.fill(rect(line.x, line.cy() - 2.0, (x - line.x).max(4.0), 4.0), 2.0, ink);
+    ui.p.circle(x, line.cy(), 5.0, ink);
+    let label = format!("{} · {name}", tr("Volume"));
+    let spot = ui.spot(line, &label, 0.0, Act::Slide(Slide::App(s.exe.clone())));
+    spot.tip = Some(label);
+    spot.role = Role::Slider;
+    spot.glow = None;
+    spot.value = level;
 }
 
 pub(super) fn transport_keys(
