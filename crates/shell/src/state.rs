@@ -1,6 +1,7 @@
 //! Everything the interface can show, and everything it can ask for.
 use smooth_compose::Bitmap;
 use smooth_core::agents::{Agent, Phase};
+use smooth_core::bubble::Level;
 use smooth_core::color::{Color, Palette};
 use smooth_core::config::{Agents, AppsOn, Config, Island};
 use smooth_core::date::{minutes, Date};
@@ -236,6 +237,10 @@ pub enum Act {
     Call(bool),
     Mode(os::power::Mode),
     Plan(u128),
+    /// Minutes until the screen goes dark; 0 for never.
+    ScreenOff(u32),
+    /// The same for sleep.
+    SleepAfter(u32),
     Tray(usize),
     TrayMenu(usize),
     Wallpaper(String),
@@ -378,7 +383,7 @@ pub struct Shot {
 pub enum Pill {
     /// Agents that wait or work, when there is nothing else to tell.
     Agents,
-    Volume,
+    Level(Level),
     Toast,
     Shot,
     Code,
@@ -513,6 +518,8 @@ pub struct State {
     pub mode: Option<os::power::Mode>,
     pub night_light: Option<bool>,
     pub plans: Vec<os::power::Plan>,
+    /// When the screen and the computer rest, with the power there is now.
+    pub rests: Option<os::power::Rests>,
     pub in_use: os::privacy::InUse,
 
     pub stats: os::stats::Stats,
@@ -532,7 +539,10 @@ pub struct State {
     pub agents: Option<Vec<Agent>>,
     pub code: Option<Code>,
     pub shot: Option<Shot>,
-    pub volume_until: Option<Instant>,
+    /// The volume or the brightness has just changed, and until when the pill says so.
+    pub level: Option<(Level, Instant)>,
+    /// The brightness of the laptop's own panel, 0–1.
+    pub light: f32,
     pub islands: HashMap<isize, IslandContext>,
     /// How long the Dynamic Island shows the song that has just begun.
     pub track_until: Option<Instant>,
@@ -617,6 +627,7 @@ impl State {
             mode: None,
             night_light: None,
             plans: vec![],
+            rests: None,
             in_use: Default::default(),
             stats: Default::default(),
             cpu: Default::default(),
@@ -630,7 +641,8 @@ impl State {
             note_open: Default::default(),
             code: None,
             shot: None,
-            volume_until: None,
+            level: None,
+            light: 0.0,
             islands: HashMap::new(),
             track_until: None,
             tray: vec![],
@@ -814,8 +826,8 @@ impl State {
         let now = Instant::now();
         let toast = self.toast.as_ref().map(|t| t.until).filter(|t| *t > now);
         let shot = self.shot.map(|s| s.until).filter(|t| *t > now);
-        if self.volume_until.is_some_and(|t| t > now) {
-            Some(Pill::Volume)
+        if let Some((what, _)) = self.level.filter(|l| l.1 > now) {
+            Some(Pill::Level(what))
         } else if shot.is_some() && shot > toast {
             // Of these two whichever came last.
             Some(Pill::Shot)
@@ -1104,9 +1116,9 @@ mod tests {
         st.islands.get_mut(&1).unwrap().peek = true;
         assert_eq!(st.island_visual(1), IslandMode::Full);
         st.islands.get_mut(&1).unwrap().peek = false;
-        st.volume_until = Some(Instant::now() + std::time::Duration::from_secs(5));
+        st.level = Some((Level::Volume, Instant::now() + std::time::Duration::from_secs(5)));
         assert_eq!(st.island_visual(1), IslandMode::Full);
-        st.volume_until = None;
+        st.level = None;
         st.track = Some(os::media::Track {
             app: "Player".into(),
             title: "Song".into(),

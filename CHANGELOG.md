@@ -3,6 +3,36 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Smooth: what they will notice, in plain words.
 
+## 0.6.110
+
+### New
+
+- The power panel is new: the three modes as large buttons, when the screen goes dark and when the computer sleeps, for the mains and the battery
+  each, and the battery on top. The list of plans is only there when there is more than one.
+- The Dynamic Island shows the brightness when its keys change it. By [eylyilmaz](https://github.com/fursonek/smooth/pull/653).
+
+### Fixed
+
+- The brightness slider was missing on laptops whose fast graphics card drives the panel by itself. Windows takes that panel for a screen on a
+  cable then. Smooth now knows it by its make.
+- The power mode is the one you chose, also when Windows puts another one in effect for a while, and with a plan that is made for performance or for
+  saving power. Learnt from [MrCrafter32](https://github.com/fursonek/smooth/pull/1120) and
+  [Bluecyph](https://github.com/fursonek/smooth/pull/786).
+
+### From Smooth 0.6.1
+
+What [fursonek](https://github.com/fursonek/smooth/pull/1408) has put together for the next version of the original, which is not out yet:
+
+- The Windows taskbar no longer flashes when Explorer shows it again. By Canpake59.
+- Alt+Tab goes by when windows were used, also those on other desktops, by MihCWats, and its frame stays with live previews, by adad6687.
+- Ctrl+Esc opens our Start during a game too, by Pistoine, and so does a Win key that a remapping tool made from Alt, by olilllioli287.
+- No key is slipped in any more when Ctrl, Alt or Shift is held before Win. By dxrk666.
+- Notifications are read without having Windows write its whole list anew. By avram-florin.
+- Login codes and Google passwords stay out of clipboard histories. By KevinGuest and webtools-dotcom.
+- The keyboard goes back to your program when a menu of the bar closes, and a file that was busy at the start is not replaced. By feelvm.
+- Tray icons are asked for again after Explorer was in front. By MihCWats.
+- Numbers on another screen go on during a game, by Pistoine, and islands go back into place when the screen comes back on, by sTim1312.
+
 ## 0.6.109
 
 ### New

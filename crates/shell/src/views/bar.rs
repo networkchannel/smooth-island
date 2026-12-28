@@ -4,6 +4,7 @@ use crate::ui::*;
 use smooth_compose::painter::{Painter, Shared};
 use smooth_compose::Align;
 use smooth_core::agents::Phase;
+use smooth_core::bubble::Level;
 use smooth_core::color::{Color, Palette};
 use smooth_core::config::{Ai, Amount, Count, Detail, DiskShows, Island};
 use smooth_core::date::{countdown, minutes, Date};
@@ -1453,17 +1454,20 @@ fn pill_content(f: &mut Flow, st: &State, monitor: isize, mode: IslandMode, cut:
             f.icon(if k.copied { g::CHECK } else { g::COPY }, 14.0, if k.copied { c.good } else { c.dim });
             f.gap(18.0);
         }
-        Pill::Volume => {
-            let v = if st.sound.muted { 0.0 } else { st.sound.volume };
-            let bar_col = if st.sound.muted {
+        Pill::Level(what) => {
+            let (icon, v, quiet) = match what {
+                Level::Volume => (volume_glyph(st), if st.sound.muted { 0.0 } else { st.sound.volume }, st.sound.muted),
+                Level::Brightness => (g::SUN, st.light, false),
+            };
+            let bar_col = if quiet {
                 c.bad
-            } else if v > 0.85 {
+            } else if what == Level::Volume && v > 0.85 {
                 c.warn
             } else {
                 c.accent
             };
             f.gap(16.0);
-            f.icon(volume_glyph(st), 16.0, if st.sound.muted { c.bad } else { c.text });
+            f.icon(icon, 16.0, if quiet { c.bad } else { c.text });
             f.gap(12.0);
             f.add(130.0, |ui, r| {
                 let b = rect(r.x, r.cy() - 2.5, r.w, 5.0);

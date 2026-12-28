@@ -699,3 +699,6 @@ Sound of the app in front on or off = Son de l'appli au premier plan : couper ou
 Show = Afficher
 Average = Moyenne
 Peak = Pointe
+Screen and sleep = Écran et veille
+Turn the screen off after = Éteindre l'écran après
+Sleep after = Mettre en veille après

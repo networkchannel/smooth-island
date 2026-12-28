@@ -64,9 +64,7 @@ pub fn size(st: &State, ctx: Ctx, q: Quick) -> (f32, f32) {
         Quick::Wifi | Quick::Bluetooth => 440.0,
         Quick::Tray => (PAD * 2.0 + 48.0 + tray(st).len().max(1) as f32 * 46.0).min(500.0),
         Quick::Sound => (PAD * 2.0 + 48.0 + sound_height(st)).min(620.0),
-        Quick::Power => {
-            PAD * 2.0 + 48.0 + if st.battery.is_some() { 76.0 } else { 0.0 } + if st.mode.is_some() { 28.0 + 40.0 + 12.0 } else { 0.0 } + SECTION + st.plans.len() as f32 * 42.0 + GAP + 36.0
-        }
+        Quick::Power => PAD * 2.0 + 48.0 + power_height(st),
         Quick::Smooth => PAD * 2.0 + 48.0 + 84.0 + 3.0 * 52.0 + 16.0 + 36.0 + 8.0 + 36.0,
     };
     (W, h.min(ctx.h - 24.0))
@@ -232,8 +230,9 @@ fn main(ui: &mut Ui, mut a: Rect) {
         Some(Act::Open(What::Quick(Quick::Sound))),
     );
     let plan = st.mode.map(mode_name).or(st.plans.iter().find(|p| p.active).map(|p| p.name.as_str())).unwrap_or("");
-    let saver = st.battery.is_some_and(|b| b.saver) || st.mode == Some(Mode::Efficiency);
-    wide(ui, row[1], if saver { g::LEAF } else { g::SPEED }, tr("Power"), plan, saver, Act::Open(What::Quick(Quick::Power)), Some(Act::Open(What::Quick(Quick::Power))));
+    let saver = st.battery.is_some_and(|b| b.saver);
+    let special = saver || st.mode.is_some_and(|m| m != Mode::Balanced);
+    wide(ui, row[1], if saver { g::LEAF } else { mode_glyph(st.mode) }, tr("Power"), plan, special, Act::Open(What::Quick(Quick::Power)), Some(Act::Open(What::Quick(Quick::Power))));
     a.cut_top(GAP);
     let screen = brightness(st, ui.ctx);
     let all = a.cut_top(BOX * 2.0 + 38.0 + if screen.is_some() { 48.0 } else { 0.0 });
@@ -419,19 +418,63 @@ fn bluetooth(ui: &mut Ui, mut a: Rect) {
     }
 }
 
+const BATTERY: f32 = 72.0;
+const MODES: f32 = 88.0;
+/// A question with its answers next to each other below it.
+const ANSWERS: f32 = 64.0;
+fn power_height(st: &State) -> f32 {
+    let mut y = 0.0;
+    if st.battery.is_some() {
+        y += BATTERY + GAP;
+    }
+    if st.mode.is_some() {
+        y += SECTION + MODES + GAP;
+    }
+    if st.rests.is_some() {
+        y += SECTION + 2.0 * ANSWERS + GAP;
+    }
+    // With a single one there is nothing to choose.
+    if st.plans.len() > 1 {
+        y += SECTION + st.plans.len() as f32 * 42.0 + GAP;
+    }
+    y - GAP
+}
 fn power(ui: &mut Ui, mut a: Rect) {
-    let (st, c) = (ui.st, ui.c);
+    let gear = rect(a.right() - 32.0, a.y + 2.0, 32.0, 32.0);
     head(ui, &mut a, tr("Power"), None);
+    let label = tr("Power settings");
+    ui.round_button(gear, g::SETTINGS, label, Act::Url("ms-settings:powersleep".into())).tip = Some(label.into());
+    ui.out.body = Some((a, power_height(ui.st)));
+}
+pub fn mode_glyph(m: Option<Mode>) -> char {
+    match m {
+        Some(Mode::Efficiency) => g::LEAF,
+        Some(Mode::Performance) => g::BOLT,
+        _ => g::SPEED,
+    }
+}
+fn power_body(ui: &mut Ui, mut a: Rect) {
+    let (st, c) = (ui.st, ui.c);
+    // Windows keeps the mode and the times apart for the mains and for the battery.
+    let supply = st.battery.map_or("", |b| if b.plugged { tr("Plugged in") } else { tr("On battery") });
     if let Some(b) = &st.battery {
-        let mut r = a.cut_top(64.0);
-        a.cut_top(12.0);
+        let r = a.cut_top(BATTERY);
+        a.cut_top(GAP);
         ui.card(r);
-        r = r.inset(16.0, 0.0);
-        let ring = r.cut_left(44.0);
-        let col = if b.percent <= 15 && !b.plugged { c.bad } else { c.good };
-        ui.p.ring(ring.cx(), ring.cy(), 18.0, 4.5, b.percent as f32 / 100.0, col, c.track);
-        r.cut_left(12.0);
-        ui.text(&smooth_core::i18n::percent(b.percent), rect(r.x, r.cy() - 21.0, r.w, 22.0), 17.0, 600, c.text);
+        let mut r = r.inset(16.0, 0.0);
+        let ring = r.cut_left(46.0);
+        let col = if b.percent <= 15 && !b.plugged {
+            c.bad
+        } else if b.saver {
+            c.warn
+        } else {
+            c.good
+        };
+        ui.p.ring(ring.cx(), ring.cy(), 20.0, 5.0, b.percent as f32 / 100.0, col, c.track);
+        let sign = if b.plugged { g::BOLT } else { battery_glyph(b) };
+        ui.p.icon(sign, ring, 14.0, c.text);
+        r.cut_left(14.0);
+        ui.text(&smooth_core::i18n::percent(b.percent), rect(r.x, r.cy() - 23.0, r.w, 25.0), 20.0, 600, c.text);
         let sub = if b.charging {
             tr("Charging").to_string()
         } else if b.plugged {
@@ -439,20 +482,58 @@ fn power(ui: &mut Ui, mut a: Rect) {
         } else {
             b.minutes.map_or(tr("On battery").to_string(), |m| tr("{} left").replace("{}", &smooth_core::i18n::span(m as i64 * 60)))
         };
-        ui.text(&sub, rect(r.x, r.cy() + 2.0, r.w, 18.0), 12.5, 400, c.dim);
+        ui.text(&sub, rect(r.x, r.cy() + 3.0, r.w, 18.0), 12.5, 400, c.dim);
     }
     if let Some(m) = st.mode {
-        ui.text(tr("Mode"), a.cut_top(28.0).inset(4.0, 0.0), 12.5, 600, c.dim);
-        let items: Vec<_> = [Mode::Efficiency, Mode::Balanced, Mode::Performance].into_iter().map(|x| (mode_name(x).to_string(), x == m, Act::Mode(x))).collect();
-        ui.segments(a.cut_top(40.0), &items);
-        a.cut_top(12.0);
+        let row = ui.section(&mut a, MODES, Some(mode_glyph(Some(m))), tr("Mode"), "");
+        for (r, x) in row.columns(3, 8.0).into_iter().zip([Mode::Efficiency, Mode::Balanced, Mode::Performance]) {
+            let on = x == m;
+            if on {
+                ui.p.fill_gradient(r, 14.0, &[(0.0, c.accent.alpha(0.38)), (1.0, c.accent.alpha(0.18))], false);
+                ui.rim(r, 14.0, 1.4);
+            } else {
+                ui.p.fill(r, 14.0, c.well);
+                ui.rim(r, 14.0, 0.35);
+            }
+            let sign = rect(r.cx() - 18.0, r.y + 11.0, 36.0, 36.0);
+            if on {
+                ui.glossy(sign, 18.0);
+            } else {
+                ui.p.fill(sign, 18.0, c.track);
+            }
+            ui.p.icon(mode_glyph(Some(x)), sign, 16.0, if on { c.on_accent } else { c.text });
+            ui.center(mode_name(x), rect(r.x + 4.0, r.bottom() - 29.0, r.w - 8.0, 18.0), 12.0, if on { 600 } else { 400 }, if on { c.text } else { c.dim });
+            ui.spot(r, mode_name(x), 14.0, Act::Mode(x)).role = Role::Radio(on);
+        }
     }
-    let mut plans = ui.section(&mut a, st.plans.len() as f32 * 42.0, Some(g::SPEED), tr("Plan"), "");
-    for p in &st.plans {
-        let r = plans.cut_top(42.0).inset(0.0, 2.0);
-        choice(ui, r, &p.name, p.active, Act::Plan(p.id));
+    if let Some(rests) = st.rests {
+        let mut q = ui.section(&mut a, 2.0 * ANSWERS, Some(g::MOON), tr("Screen and sleep"), supply);
+        type Pick = fn(u32) -> Act;
+        for (name, now, act) in [(tr("Turn the screen off after"), rests.screen, Act::ScreenOff as Pick), (tr("Sleep after"), rests.sleep, Act::SleepAfter as Pick)] {
+            let mut r = q.cut_top(ANSWERS);
+            let say = |m: u32| match m {
+                0 => tr("Never").to_string(),
+                m if m % 60 == 0 => format!("{} {}", m / 60, tr("h")),
+                m if m < 60 => format!("{m} {}", tr("min")),
+                m => smooth_core::i18n::span(m as i64 * 60),
+            };
+            let mut line = r.cut_top(22.0).inset(6.0, 0.0);
+            let shown = say(now);
+            let w = ui.p.measure(&shown, 12.5, 600) + 4.0;
+            ui.right(&shown, line.cut_right(w), 12.5, 600, c.text);
+            ui.text(name, line, 12.5, 400, c.dim);
+            let items: Vec<_> = [5, 15, 30, 60, 0].into_iter().map(|m| (say(m), m == now, act(m))).collect();
+            let from = ui.out.spots.len();
+            ui.segments(r.cut_top(34.0), &items);
+            ui.out.spots[from..].iter_mut().for_each(|s| s.detail = name.into());
+        }
     }
-    ui.button(a.cut_top(36.0), None, tr("Power settings"), Kind::Normal, Act::Url("ms-settings:powersleep".into()));
+    if st.plans.len() > 1 {
+        let mut plans = ui.section(&mut a, st.plans.len() as f32 * 42.0, Some(g::SPEED), tr("Plan"), "");
+        for p in &st.plans {
+            choice(ui, plans.cut_top(42.0).inset(0.0, 2.0), &p.name, p.active, Act::Plan(p.id));
+        }
+    }
 }
 
 fn smooth_panel(ui: &mut Ui, mut a: Rect) {
@@ -609,6 +690,7 @@ pub fn body(ui: &mut Ui, q: Quick) {
             let apps = ui.section(&mut a, session_height(st), Some(g::APPS), tr("Apps"), "");
             sessions(ui, apps);
         }
+        Quick::Power => power_body(ui, a),
         Quick::Main if st.mixer => sessions(ui, a),
         _ => {}
     }
