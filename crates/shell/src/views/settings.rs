@@ -53,9 +53,14 @@ pub fn draw(ui: &mut Ui, p: Page) {
             ui.out.ring = Some((r, 12.0));
         }
         ui.spot(r, name, 12.0, Act::Open(What::Settings(x))).role = Role::Radio(on);
-        let mut q = r.inset(11.0, 0.0);
-        ui.p.icon(gl, q.cut_left(18.0), 15.0, if on { c.accent } else { c.dim });
-        q.cut_left(11.0);
+        let mut q = r.inset(8.0, 0.0);
+        let sign = q.cut_left(24.0).center(24.0, 24.0);
+        if on {
+            ui.chip(sign, gl, c.accent);
+        } else {
+            ui.p.icon(gl, sign, 14.5, c.dim);
+        }
+        q.cut_left(9.0);
         ui.text(name, q, 13.0, if on { 600 } else { 400 }, c.text);
         if x == Page::About && ui.st.update.newer().is_some() {
             ui.p.circle(r.right() - 14.0, r.cy(), 3.5, c.accent);
@@ -64,7 +69,9 @@ pub fn draw(ui: &mut Ui, p: Page) {
     ui.p.fill(rect(a.x, a.y + 16.0, 1.0, a.h - 32.0), 0.0, c.line);
     let mut a = a.inset(26.0, 16.0);
     let mut head = a.cut_top(42.0);
-    ui.icon_button(head.cut_right(34.0).center(32.0, 32.0), g::CLOSE, tr("Close"), Act::Close);
+    ui.round_button(head.cut_right(34.0).center(32.0, 32.0), g::CLOSE, tr("Close"), Act::Close);
+    ui.chip(head.cut_left(32.0).center(32.0, 32.0), page(p).0, c.accent);
+    head.cut_left(12.0);
     ui.text(page(p).1, head, 20.0, 600, c.text);
     a.cut_top(8.0);
     // Measure the page by laying it out without painting.
@@ -120,7 +127,7 @@ impl List<'_, '_, '_> {
         self.a.cut_top(10.0);
         let r = self.a.cut_top(28.0);
         if !self.dry {
-            self.ui.text(s, r.inset(4.0, 0.0), 12.5, 600, self.ui.c.dim);
+            self.ui.text(s, r.inset(6.0, 0.0), 12.5, 600, self.ui.c.text.alpha(0.8));
         }
     }
     /// Inline controls use the padded content area. A switch uses the entire card.

@@ -557,14 +557,29 @@ fn glass(p: &mut Painter, st: &State, what: &What, r: Rect, wall: Option<(&Bitma
     p.stroke(r, radius, 1.0, st.pal.rim);
 }
 
+/// Paint a view with what slides in it, some of which lies below the rest.
+fn slides(p: &mut Painter, mut draw: impl FnMut(&mut Painter) -> Vec<crate::ui::Glide>) {
+    // First only to hear what there is.
+    p.clip(rect(-9e4, -9e4, 1.0, 1.0));
+    let all = draw(p);
+    p.unclip();
+    all.iter().filter(|g| g.under).for_each(|g| p.fill(g.r, g.q, g.col));
+    draw(p);
+    all.iter().filter(|g| !g.under).for_each(|g| p.fill(g.r, g.q, g.col));
+}
+
 /// One view the way the compositor would show it.
 pub fn view(p: &mut Painter, st: &State, ctx: Ctx, w: &What, r: Rect) -> Out {
     let mut out = Out::default();
     p.inner(r, |p| {
-        let mut ui = Ui::new(p, st, ctx);
-        views::draw(&mut ui, w);
-        out = ui.out;
+        slides(p, |p| {
+            let mut ui = Ui::new(p, st, ctx);
+            views::draw(&mut ui, w);
+            out = ui.out;
+            out.glides.clone()
+        });
         if let Some((r, q)) = out.ring {
+            p.fill(r, q, st.pal.accent.alpha(crate::surface::RING_WASH));
             p.stroke(r, q, 2.0, st.pal.accent);
         }
         // The live compositor inserts indicators behind the icon layers.
@@ -591,10 +606,15 @@ pub fn view(p: &mut Painter, st: &State, ctx: Ctx, w: &What, r: Rect) -> Out {
         if let Some((r, h)) = out.body {
             p.clip(r);
             p.inner(rect(r.x, r.y, r.w, h), |p| {
-                let mut ui = Ui::new(p, st, ctx);
-                views::body(&mut ui, w);
-                let o = ui.out;
+                let mut o = Out::default();
+                slides(p, |p| {
+                    let mut ui = Ui::new(p, st, ctx);
+                    views::body(&mut ui, w);
+                    o = ui.out;
+                    o.glides.clone()
+                });
                 if let Some((r, q)) = o.ring {
+                    p.fill(r, q, st.pal.accent.alpha(crate::surface::RING_WASH));
                     p.stroke(r, q, 2.0, st.pal.accent);
                 }
                 if let Some(c) = o.caret {

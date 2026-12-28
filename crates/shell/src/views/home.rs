@@ -85,7 +85,7 @@ pub fn draw(ui: &mut Ui) {
     let mut head = a.cut_top(50.0);
     a.cut_top(12.0);
     let set = head.cut_right(36.0);
-    ui.icon_button(set.center(34.0, 34.0), g::SETTINGS, tr("Settings"), Act::Open(What::Settings(Page::General)));
+    ui.round_button(set.center(34.0, 34.0), g::SETTINGS, tr("Settings"), Act::Open(What::Settings(Page::General)));
     if let Some(r) = st.update.newer() {
         let b = head.cut_right(36.0).center(30.0, 30.0);
         ui.p.fill(b, 15.0, c.accent.alpha(0.18));
@@ -94,11 +94,28 @@ pub fn draw(ui: &mut Ui) {
         head.cut_right(8.0);
     }
     let time = st.clock(minutes(st.now));
-    let w = ui.p.measure(&time, 30.0, 600) + 6.0;
-    ui.right(&time, head.cut_right(w), 30.0, 600, c.text);
+    head.cut_right(8.0);
+    let w = ui.p.measure(&time, 34.0, 600) + 6.0;
+    ui.right(&time, head.cut_right(w), 34.0, 600, c.text);
     head.cut_right(10.0);
-    ui.text(&greeting(st), rect(head.x, head.y + 2.0, head.w, 26.0), 19.0, 600, c.text);
-    ui.text(&capital(&long_date(st.today())), rect(head.x, head.y + 28.0, head.w, 18.0), 12.5, 400, c.dim);
+    ui.text(&greeting(st), rect(head.x, head.y + 1.0, head.w, 27.0), 20.0, 600, c.text);
+    let date = capital(&long_date(st.today()));
+    let mut line = rect(head.x, head.y + 29.0, head.w, 19.0);
+    ui.text(&date, line.cut_left(ui.p.measure(&date, 12.5, 400).ceil() + 2.0), 12.5, 400, c.dim);
+    // The weather in two words, where there is room for it.
+    if let Some(w) = &st.weather {
+        let now = format!("{}  {}", super::bar::degrees(st, w.temp), super::widgets::sky_name(w.sky));
+        let wide = ui.p.measure(&now, 12.5, 600).ceil() + 2.0;
+        if line.w >= wide + 44.0 {
+            line.cut_left(9.0);
+            ui.p.circle(line.x, line.cy() + 0.5, 1.6, c.faint);
+            line.cut_left(9.0);
+            let all = line.cut_left(wide + 24.0);
+            ui.p.text(super::bar::sky_glyph(w.sky, w.day), rect(all.x, all.y, 20.0, all.h), Ui::style(13.0, 400, c.text, smooth_compose::Align::Left));
+            ui.text(&now, rect(all.x + 22.0, all.y, all.w - 22.0, all.h), 12.5, 600, c.text);
+            ui.spot(all.inset(-5.0, -2.0), tr("Weather"), 9.0, Act::Open(What::Weather));
+        }
+    }
 
     if h.media && st.track.is_some() {
         media(ui, a.cut_top(116.0 + others_height(st)));
@@ -181,7 +198,8 @@ fn media(ui: &mut Ui, r: Rect) {
     let Some(t) = &st.track else { return };
     let tint = music_color(st);
     let open = player_target(st, &t.app);
-    ui.p.fill_gradient(r, 18.0, &[(0.0, tint.alpha(0.26)), (1.0, tint.alpha(0.07))], true);
+    ui.p.fill_gradient(r, CARD, &[(0.0, tint.alpha(0.38)), (0.6, tint.alpha(0.14)), (1.0, tint.alpha(0.08))], true);
+    ui.rim(r, CARD, 1.0);
     let mut whole = r;
     let r = whole.cut_top(116.0);
     super::bar::players(ui, whole.inset(10.0, 0.0));
@@ -224,7 +242,7 @@ fn media(ui: &mut Ui, r: Rect) {
         let bar = rect(line.x, line.cy() - 2.0, line.w, 4.0);
         let v = (now / t.duration) as f32;
         ui.p.fill(bar, 2.0, c.track);
-        ui.p.fill(rect(bar.x, bar.y, (bar.w * v).max(4.0), 4.0), 2.0, tint);
+        ui.p.fill_gradient(rect(bar.x, bar.y, (bar.w * v).max(4.0), 4.0), 2.0, &[(0.0, tint.mix(smooth_core::color::Color::BLACK, 0.1)), (1.0, tint.mix(smooth_core::color::Color::WHITE, 0.3))], true);
         if t.can_seek {
             ui.p.circle(bar.x + bar.w * v, bar.cy(), 5.0, tint.mix(c.text, 0.3));
             let s = ui.spot(line, tr("Position"), 0.0, Act::Slide(Slide::Seek));
@@ -551,7 +569,7 @@ fn calendar(ui: &mut Ui, mut a: Rect) {
             let on = d == st.day;
             let q = r.center(36.0, 36.0);
             if on {
-                ui.p.fill(q, 12.0, c.accent);
+                ui.glossy(q, 12.0);
             } else if d == today {
                 ui.p.stroke(q, 12.0, 1.5, c.accent);
             }

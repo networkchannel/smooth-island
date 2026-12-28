@@ -162,8 +162,25 @@ impl PartialEq for Drawn {
 pub const SECTION: f32 = 46.0;
 pub const GAP: f32 = 10.0;
 
+/// The corners of a card.
+pub const CARD: f32 = 18.0;
+
+/// Something plain that slides to its new place, within an area that stays.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Glide {
+    pub key: String,
+    pub within: Rect,
+    pub r: Rect,
+    /// Corner radius.
+    pub q: f32,
+    pub col: Color,
+    /// Below the words.
+    pub under: bool,
+}
+
 #[derive(Default, Clone)]
 pub struct Out {
+    pub glides: Vec<Glide>,
     pub spots: Vec<Spot>,
     pub calendar_grid: Option<Rect>,
     /// Where the scrolled part goes and how tall it is.
@@ -228,10 +245,27 @@ impl<'a, 'p> Ui<'a, 'p> {
         h
     }
     pub fn card(&self, r: Rect) {
-        self.p.fill(r, 16.0, self.c.card);
         // Light falls on it from above.
-        let edge = if self.c.dark { self.c.line } else { self.c.rim.alpha(0.55) };
-        self.p.stroke_gradient(r.inset(0.5, 0.5), 15.5, 1.0, &[(0.0, edge), (0.7, edge.alpha(edge.a * 0.2))], false);
+        let col = self.c.card;
+        let (top, foot) = if self.c.dark { (1.55, 0.8) } else { (1.2, 0.9) };
+        self.p.fill_gradient(r, CARD, &[(0.0, col.alpha((col.a * top).min(1.0))), (1.0, col.alpha(col.a * foot))], false);
+        self.rim(r, CARD, 1.0);
+    }
+    /// The light on the upper edge of something.
+    pub fn rim(&self, r: Rect, round: f32, much: f32) {
+        let edge = if self.c.dark { Color::WHITE.alpha(0.15 * much) } else { self.c.rim.alpha(0.7 * much) };
+        self.p.stroke_gradient(r.inset(0.5, 0.5), round - 0.5, 1.0, &[(0.0, edge), (0.5, edge.alpha(edge.a * 0.3)), (1.0, edge.alpha(edge.a * 0.16))], false);
+    }
+    /// A sign on a soft square in its own colour.
+    pub fn chip(&self, r: Rect, glyph: char, col: Color) {
+        self.p.fill_gradient(r, r.h * 0.32, &[(0.0, col.alpha(0.30)), (1.0, col.alpha(0.15))], false);
+        crate::views::bar::sign(self.p, glyph, r, (r.h * 0.54).round(), if self.c.dark { col.mix(Color::WHITE, 0.25) } else { col });
+    }
+    /// The colour of what is switched on, a little lighter on top.
+    pub fn glossy(&self, r: Rect, round: f32) {
+        let a = self.c.accent;
+        self.p.fill_gradient(r, round, &[(0.0, a.mix(Color::WHITE, 0.16)), (1.0, a)], false);
+        self.p.stroke_gradient(r.inset(0.5, 0.5), round - 0.5, 1.0, &[(0.0, Color::WHITE.alpha(0.32)), (0.6, Color::WHITE.alpha(0.0))], false);
     }
     /// A card with a heading, `inner` high inside. Cuts it off the top and returns the place for what is in it.
     pub fn section(&self, a: &mut Rect, inner: f32, glyph: Option<char>, title: &str, right: &str) -> Rect {
@@ -242,8 +276,8 @@ impl<'a, 'p> Ui<'a, 'p> {
         let mut h = q.cut_top(SECTION - 8.0).inset(6.0, 0.0);
         q.cut_bottom(8.0);
         if let Some(gl) = glyph {
-            self.p.icon(gl, h.cut_left(18.0), 14.0, self.c.accent);
-            h.cut_left(8.0);
+            self.chip(h.cut_left(24.0).center(24.0, 24.0), gl, self.c.accent);
+            h.cut_left(9.0);
         }
         if !right.is_empty() {
             self.right(right, h.cut_right(self.p.measure(right, 12.0, 600) + 4.0), 12.0, 600, self.c.dim);
@@ -257,7 +291,7 @@ impl<'a, 'p> Ui<'a, 'p> {
         let round = r.h / 2.0;
         self.p.fill(r, round, self.c.track);
         if value > 0.0 {
-            self.p.fill(rect(r.x, r.y, (r.w * value.min(1.0)).max(r.h), r.h), round, col);
+            self.p.fill_gradient(rect(r.x, r.y, (r.w * value.min(1.0)).max(r.h), r.h), round, &[(0.0, col.mix(Color::BLACK, 0.12)), (1.0, col.mix(Color::WHITE, 0.22))], true);
         }
     }
     /// Make an area clickable.
@@ -282,14 +316,28 @@ impl<'a, 'p> Ui<'a, 'p> {
         self.p.icon(glyph, r, 15.0, self.c.dim);
         self.spot(r, label, r.h / 2.0, act)
     }
+    /// The same on a round ground of its own, for a few of them in a row.
+    pub fn round_button(&mut self, r: Rect, glyph: char, label: &str, act: Act) -> &mut Spot {
+        let q = r.h / 2.0;
+        self.p.fill(r, q, self.c.track.alpha(self.c.track.a * 0.72));
+        self.rim(r, q, 0.7);
+        self.p.icon(glyph, r, 14.5, self.c.text.alpha(0.86));
+        self.spot(r, label, q, act)
+    }
     pub fn button(&mut self, r: Rect, glyph: Option<char>, label: &str, kind: Kind, act: Act) -> &mut Spot {
-        let (bg, fg) = match kind {
-            Kind::Primary => (self.c.accent, self.c.on_accent),
-            Kind::Normal => (self.c.track, self.c.text),
-            Kind::Quiet => (Color::BLACK.alpha(0.0), self.c.dim),
-        };
         let q = (r.h / 2.0).min(14.0);
-        self.p.fill(r, q, bg);
+        let fg = match kind {
+            Kind::Primary => {
+                self.glossy(r, q);
+                self.c.on_accent
+            }
+            Kind::Normal => {
+                self.p.fill(r, q, self.c.track);
+                self.rim(r, q, 0.8);
+                self.c.text
+            }
+            Kind::Quiet => self.c.dim,
+        };
         match glyph {
             Some(gl) if label.is_empty() => self.p.icon(gl, r, 14.0, fg),
             Some(gl) => {
@@ -305,14 +353,17 @@ impl<'a, 'p> Ui<'a, 'p> {
     }
     /// The whole row is interactive. Padding positions only the switch itself.
     pub fn toggle(&mut self, r: Rect, pad: f32, radius: f32, on: bool, label: &str, act: Act) {
-        self.draw_toggle(r, pad, on);
+        self.draw_toggle(r, pad, on, label);
         self.spot(r, label, radius, act).role = Role::Toggle(on);
     }
-    fn draw_toggle(&self, r: Rect, pad: f32, on: bool) {
-        let t = rect(r.right() - pad - 42.0, r.cy() - 12.0, 42.0, 24.0);
-        self.p.fill(t, 12.0, if on { self.c.accent } else { self.c.track });
-        let x = if on { t.right() - 12.0 } else { t.x + 12.0 };
-        self.p.circle(x, t.cy(), 8.5, if on { self.c.on_accent } else { self.c.dim });
+    fn draw_toggle(&mut self, r: Rect, pad: f32, on: bool, label: &str) {
+        let t = rect(r.right() - pad - 44.0, r.cy() - 12.5, 44.0, 25.0);
+        let c = self.c;
+        let knob = rect(if on { t.right() - 22.5 } else { t.x + 2.5 }, t.y + 2.5, 20.0, 20.0);
+        // The same words may stand on a page twice.
+        let key = |s: &str| format!("{s}{label}{}", t.y);
+        self.out.glides.push(Glide { key: key("way "), within: t, r: t, q: 12.5, col: if on { c.accent } else { c.track }, under: false });
+        self.out.glides.push(Glide { key: key("knob "), within: t, r: knob, q: 10.0, col: if on { c.on_accent } else { c.text.alpha(0.78) }, under: false });
     }
     /// A thick slider with an icon inside.
     pub fn slider(&mut self, r: Rect, value: f32, glyph: Option<char>, label: &str, slide: Slide) {
@@ -320,7 +371,9 @@ impl<'a, 'p> Ui<'a, 'p> {
         let q = r.h / 2.0;
         self.p.fill(r, q, self.c.track);
         let fill = rect(r.x, r.y, (r.h + (r.w - r.h) * v).max(r.h), r.h);
-        self.p.fill(fill, q, self.c.accent);
+        let a = self.c.accent;
+        self.p.fill_gradient(fill, q, &[(0.0, a.mix(Color::BLACK, 0.10)), (1.0, a.mix(Color::WHITE, 0.14))], true);
+        self.p.stroke_gradient(fill.inset(0.5, 0.5), q - 0.5, 1.0, &[(0.0, Color::WHITE.alpha(0.28)), (0.5, Color::WHITE.alpha(0.0))], false);
         if let Some(gl) = glyph {
             self.p.icon(gl, rect(r.x, r.y, r.h, r.h), (r.h * 0.44).min(17.0), self.c.on_accent);
         }
@@ -330,11 +383,14 @@ impl<'a, 'p> Ui<'a, 'p> {
         s.value = v;
     }
     pub fn segments(&mut self, r: Rect, items: &[(String, bool, Act)]) {
-        self.p.fill(r, 12.0, self.c.well);
+        self.p.fill(r, 13.0, self.c.well);
+        self.rim(r, 13.0, 0.35);
         let cells = r.inset(3.0, 3.0).columns(items.len(), 3.0);
         for ((label, on, act), cell) in items.iter().zip(cells) {
             if *on {
-                self.p.fill(cell, 9.5, self.c.raised);
+                let first = items.first().map_or("", |i| i.0.as_str());
+                let col = if self.c.dark { self.c.raised.mix(self.c.accent, 0.35).alpha(self.c.raised.a * 1.5) } else { self.c.raised };
+                self.out.glides.push(Glide { key: format!("tab {first}{}", r.y), within: r, r: cell, q: 10.0, col, under: true });
             }
             self.center(label, cell.inset(4.0, 0.0), 12.5, if *on { 600 } else { 400 }, if *on { self.c.text } else { self.c.dim });
             let s = self.spot(cell, label, 9.5, act.clone());
@@ -343,7 +399,13 @@ impl<'a, 'p> Ui<'a, 'p> {
     }
     pub fn field(&mut self, r: Rect, f: Field, placeholder: &str, glyph: Option<char>, size: f32) {
         let on = self.st.field == Some(f);
-        self.p.fill(r, (r.h / 2.0).min(14.0), if on { self.c.raised } else { self.c.well });
+        let q = (r.h / 2.0).min(14.0);
+        self.p.fill(r, q, if on { self.c.raised } else { self.c.well });
+        if on {
+            self.p.stroke(r, q, 1.5, self.c.accent.alpha(0.7));
+        } else {
+            self.rim(r, q, 0.45);
+        }
         let mut a = r.inset(14.0, 0.0);
         if let Some(gl) = glyph {
             self.p.icon(gl, a.cut_left(18.0), 15.0, self.c.dim);
@@ -425,10 +487,10 @@ impl<'a, 'p> Ui<'a, 'p> {
         }
     }
     pub fn empty(&self, r: Rect, glyph: char, title: &str, sub: &str) {
-        let a = r.center(r.w - 40.0, 78.0);
-        self.p.icon(glyph, rect(a.x, a.y, a.w, 26.0), 22.0, self.c.faint);
-        self.center(title, rect(a.x, a.y + 32.0, a.w, 20.0), 13.0, 600, self.c.dim);
-        self.center(sub, rect(a.x, a.y + 52.0, a.w, 18.0), 12.0, 400, self.c.faint);
+        let a = r.center(r.w - 40.0, 90.0);
+        self.chip(rect(a.cx() - 20.0, a.y, 40.0, 40.0), glyph, self.c.accent);
+        self.center(title, rect(a.x, a.y + 48.0, a.w, 20.0), 13.5, 600, self.c.text);
+        self.center(sub, rect(a.x, a.y + 68.0, a.w, 18.0), 12.0, 400, self.c.dim);
     }
 }
 

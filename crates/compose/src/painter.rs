@@ -259,6 +259,9 @@ impl<'a> Painter<'a> {
         }
     }
     pub fn fill_gradient(&self, a: Rect, radius: f32, stops: &[(f32, Color)], horizontal: bool) {
+        if a.w <= 0.0 || a.h <= 0.0 || !self.sees(a) {
+            return;
+        }
         let q = radius.min(a.w / 2.0).min(a.h / 2.0);
         let end = if horizontal { (a.right(), a.y) } else { (a.x, a.bottom()) };
         if let Some(b) = self.gradient(stops, (a.x, a.y), end) {

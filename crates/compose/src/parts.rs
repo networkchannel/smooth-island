@@ -70,6 +70,21 @@ impl Frame {
             self.shape.SetFillBrush(&b)
         }
     }
+    /// A soft colour inside an outline.
+    pub fn wash(self, gfx: &Gfx, col: Color) -> Result<Frame> {
+        self.shape.SetFillBrush(&gfx.compositor.CreateColorBrushWithColor(ui_color(col))?)?;
+        Ok(self)
+    }
+    /// Change the colour of a filled one over some time.
+    pub fn blend(&self, gfx: &Gfx, col: Color, time: Duration) -> Result<()> {
+        if time.is_zero() {
+            return self.color(gfx, col);
+        }
+        let a = gfx.compositor.CreateColorKeyFrameAnimation()?;
+        a.InsertKeyFrame(1.0, ui_color(col))?;
+        a.SetDuration(span(time))?;
+        self.shape.FillBrush()?.StartAnimation(h!("Color"), &a)
+    }
     pub fn at(&self) -> Option<Rect> {
         self.at.get()
     }
@@ -261,6 +276,16 @@ pub fn soft_edges(gfx: &Gfx, strip: &Layer, scroller: &Visual, y: f32, view: f32
     b.SetSource(strip.brush())?;
     b.SetMask(&g)?;
     strip.visual.SetBrush(&b)
+}
+
+/// Let something that lies on the strips fade with them: at `y` from their top, all in pixels.
+pub fn soft_part(gfx: &Gfx, part: &Visual, scroller: &Visual, y: f32, view: f32, total: f32, soft: f32) -> Result<()> {
+    let e = format!(
+        "Min(Clamp(({y} + s.Offset.Y) / Max(Clamp(-s.Offset.Y, 0, {soft}), 0.001), 0, 1), Clamp(({view} - {y} - s.Offset.Y) / Max(Clamp({total} - {view} + s.Offset.Y, 0, {soft}), 0.001), 0, 1))"
+    );
+    let e = gfx.compositor.CreateExpressionAnimationWithExpression(&HSTRING::from(e))?;
+    e.SetReferenceParameter(h!("s"), scroller)?;
+    part.StartAnimation(h!("Opacity"), &e)
 }
 
 /// The blinking line in a text field.

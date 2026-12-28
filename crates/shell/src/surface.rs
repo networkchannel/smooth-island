@@ -1,10 +1,10 @@
 //! A piece of glass together with what is in it. Painting happens only here; everything that
 //! moves is handed to the compositor.
 use crate::state::{Field, State, What};
-use crate::ui::{draw_sprite, Ctx, Drawn, Out, Spot, Sprite, Ui};
+use crate::ui::{draw_sprite, Ctx, Drawn, Glide, Out, Spot, Sprite, Ui};
 use crate::views;
 use smooth_compose::glass::{fade, go, scale, zoom};
-use smooth_compose::parts::{glide, soft_edges, Caret, Frame, Lens, Marquee, Wave};
+use smooth_compose::parts::{glide, soft_edges, soft_part, Caret, Frame, Lens, Marquee, Wave};
 use smooth_compose::play;
 use smooth_compose::{Gfx, Glass, GlassStyle, Layer, Shape};
 use smooth_core::color::Color;
@@ -57,6 +57,60 @@ pub enum Place {
 }
 
 /// The scrolled part. It is painted in strips, and only the ones near the view exist.
+/// How much colour lies inside the selection frame.
+pub const RING_WASH: f32 = 0.12;
+
+/// What slides from one place to the next within a view: the knobs of switches, the chosen tab.
+struct Slides {
+    /// Below what is painted, and above it.
+    under: ContainerVisual,
+    over: ContainerVisual,
+    all: HashMap<String, (ContainerVisual, Frame, Glide)>,
+}
+impl Slides {
+    fn new(cx: &Cx) -> Result<Slides> {
+        let c = &cx.gfx.compositor;
+        Ok(Slides { under: c.CreateContainerVisual()?, over: c.CreateContainerVisual()?, all: HashMap::new() })
+    }
+    /// `scrolled`: what they move with, how much of it can be seen, and how high it is in all, in pixels.
+    fn match_up(&mut self, cx: &Cx, list: &[Glide], scrolled: Option<(&ContainerVisual, f32, f32)>) -> Result<()> {
+        let k = cx.scale;
+        let mut old = std::mem::take(&mut self.all);
+        for g in list {
+            let home = px(g.within, k);
+            let host = |under: bool| if under { &self.under } else { &self.over };
+            let was = old.remove(&g.key);
+            let (holder, frame, was) = match was {
+                Some(x) if x.2.within == g.within && x.2.under == g.under => x,
+                other => {
+                    if let Some((v, _, w)) = other {
+                        host(w.under).Children()?.Remove(&v)?;
+                    }
+                    let holder = cx.gfx.compositor.CreateContainerVisual()?;
+                    let frame = Frame::new(cx.gfx, (home.w, home.h), 0.0, g.col)?;
+                    holder.SetOffset(Vector3 { X: home.x, Y: home.y, Z: 0.0 })?;
+                    holder.SetSize(Vector2 { X: home.w, Y: home.h })?;
+                    holder.Children()?.InsertAtTop(&frame.visual)?;
+                    host(g.under).Children()?.InsertAtTop(&holder)?;
+                    if let Some((scroller, view, total)) = scrolled.filter(|s| s.2 > s.1) {
+                        soft_part(cx.gfx, &holder.cast()?, &scroller.cast()?, home.y + home.h / 2.0, view, total, 26.0 * k)?;
+                    }
+                    (holder, frame, g.clone())
+                }
+            };
+            if was.col != g.col {
+                frame.blend(cx.gfx, g.col, cx.motion.content_in())?;
+            }
+            frame.go(rect((g.r.x - g.within.x) * k, (g.r.y - g.within.y) * k, g.r.w * k, g.r.h * k), g.q * k, cx.motion.follow(), Duration::ZERO)?;
+            self.all.insert(g.key.clone(), (holder, frame, g.clone()));
+        }
+        for (_, (v, _, g)) in old {
+            if g.under { &self.under } else { &self.over }.Children()?.Remove(&v)?;
+        }
+        Ok(())
+    }
+}
+
 struct Body {
     clip: ContainerVisual,
     scroller: ContainerVisual,
@@ -65,6 +119,7 @@ struct Body {
     ring: Option<Frame>,
     focus: Option<Frame>,
     caret: Option<Caret>,
+    slides: Slides,
     thumb: SpriteVisual,
     area: Rect,
     total: f32,
@@ -85,12 +140,15 @@ impl Body {
         clip.Children()?.InsertAtTop(&scroller)?;
         let hover = Frame::new(cx.gfx, (a.w, total * k), 0.0, cx.st.pal.glow)?;
         scroller.Children()?.InsertAtTop(&hover.visual)?;
+        let slides = Slides::new(cx)?;
+        scroller.Children()?.InsertAtBottom(&slides.under)?;
+        scroller.Children()?.InsertAtTop(&slides.over)?;
         let thumb = c.CreateSpriteVisual()?;
         thumb.SetBrush(&c.CreateColorBrushWithColor(smooth_compose::glass::ui_color(cx.st.pal.faint))?)?;
         thumb.SetOpacity(0.0)?;
         clip.Children()?.InsertAtTop(&thumb)?;
         host.Children()?.InsertAtTop(&clip)?;
-        Ok(Body { clip, scroller, strips: BTreeMap::new(), hover, ring: None, focus: None, caret: None, thumb, area, total, scroll: 0.0, out: Out::default() })
+        Ok(Body { clip, scroller, strips: BTreeMap::new(), hover, ring: None, focus: None, caret: None, slides, thumb, area, total, scroll: 0.0, out: Out::default() })
     }
     fn paint(&mut self, cx: &Cx, w: &What, again: bool) -> Result<()> {
         let k = cx.scale;
@@ -130,13 +188,14 @@ impl Body {
                 if self.limit() > 0.0 {
                     soft_edges(cx.gfx, l, &self.scroller.cast()?, top, self.area.h * k, self.total * k, 26.0 * k)?;
                 }
-                kids.InsertAtBottom(&l.visual)?;
+                kids.InsertAbove(&l.visual, &self.slides.under)?;
             }
         }
+        self.slides.match_up(cx, &self.out.glides, Some((&self.scroller, self.area.h * k, self.total * k)))?;
         match self.out.ring {
             Some((r, q)) => {
                 if self.ring.is_none() {
-                    let f = Frame::new(cx.gfx, (self.area.w * k, self.total * k), (2.0 * k).round(), cx.st.pal.accent)?;
+                    let f = Frame::new(cx.gfx, (self.area.w * k, self.total * k), (2.0 * k).round(), cx.st.pal.accent)?.wash(cx.gfx, cx.st.pal.accent.alpha(RING_WASH))?;
                     kids.InsertAtTop(&f.visual)?;
                     self.ring = Some(f);
                 }
@@ -275,6 +334,7 @@ pub struct Page {
     wave: Option<(Rect, Color, Wave)>,
     marquee: Option<(Rect, String, Marquee)>,
     sprites: HashMap<String, Live>,
+    slides: Slides,
     /// The wave of the icons, and whether the pointer is over them.
     lens: Option<(Lens, bool)>,
     /// On their way out: from where to take them, and when.
@@ -290,7 +350,10 @@ impl Page {
         let c = &cx.gfx.compositor;
         let (root, above) = (c.CreateContainerVisual()?, c.CreateContainerVisual()?);
         let chrome = cx.gfx.layer()?;
+        let slides = Slides::new(cx)?;
+        root.Children()?.InsertAtTop(&slides.under)?;
         root.Children()?.InsertAtTop(&chrome.visual)?;
+        root.Children()?.InsertAtTop(&slides.over)?;
         glass.content.Children()?.InsertAtTop(&root)?;
         glass.above.Children()?.InsertAtTop(&above)?;
         Ok(Page {
@@ -306,6 +369,7 @@ impl Page {
             wave: None,
             marquee: None,
             sprites: HashMap::new(),
+            slides,
             lens: None,
             gone: vec![],
             turned: false,
@@ -349,6 +413,7 @@ impl Page {
             out = ui.out;
         })?;
         self.out = out;
+        self.slides.match_up(cx, &self.out.glides, None)?;
         self.parts(cx)?;
         self.sprites(cx)?;
         match self.out.body {
@@ -397,7 +462,7 @@ impl Page {
         match self.out.ring {
             Some((r, q)) => {
                 if self.ring.is_none() {
-                    let f = Frame::new(cx.gfx, area, (2.0 * k).round(), pal.accent)?;
+                    let f = Frame::new(cx.gfx, area, (2.0 * k).round(), pal.accent)?.wash(cx.gfx, pal.accent.alpha(RING_WASH))?;
                     kids.InsertAtTop(&f.visual)?;
                     self.ring = Some(f);
                 }
@@ -903,7 +968,7 @@ impl Surface {
             let mut next = Page::new(cx, &self.glass)?;
             // The selection frame crosses over from the old page.
             if let Some(at) = ring {
-                let f = Frame::new(cx.gfx, (px(r, cx.scale).w, px(r, cx.scale).h), (2.0 * cx.scale).round(), cx.st.pal.accent)?;
+                let f = Frame::new(cx.gfx, (px(r, cx.scale).w, px(r, cx.scale).h), (2.0 * cx.scale).round(), cx.st.pal.accent)?.wash(cx.gfx, cx.st.pal.accent.alpha(RING_WASH))?;
                 f.go(at, 12.0 * cx.scale, None, Duration::ZERO)?;
                 next.root.Children()?.InsertAtTop(&f.visual)?;
                 next.size = px(r, cx.scale);

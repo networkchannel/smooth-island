@@ -22,6 +22,8 @@ pub struct Gfx {
     device: RefCell<ID2D1Device>,
     d3d: RefCell<ID3D11Device>,
     surfaces: CompositionGraphicsDevice,
+    /// For what is painted again many times a second; made when it is first needed.
+    lively: RefCell<Option<Lively>>,
     pub shared: Rc<Shared>,
     /// Bumped when the graphics device is replaced; every surface must be painted again.
     generation: Cell<u64>,
@@ -44,6 +46,21 @@ fn d3d_device() -> Result<ID3D11Device> {
     }
 }
 
+/// A device on a graphics card. Colours and lines that never rest would keep several processor cores busy.
+struct Lively {
+    d3d: ID3D11Device,
+    surfaces: CompositionGraphicsDevice,
+}
+/// On the card that needs the least power, so that the fast one of a laptop stays asleep.
+fn card() -> Result<ID3D11Device> {
+    unsafe {
+        let adapter: IDXGIAdapter = CreateDXGIFactory1::<IDXGIFactory6>()?.EnumAdapterByGpuPreference(0, DXGI_GPU_PREFERENCE_MINIMUM_POWER)?;
+        let mut dev = None;
+        D3D11CreateDevice(&adapter, D3D_DRIVER_TYPE_UNKNOWN, HMODULE::default(), D3D11_CREATE_DEVICE_BGRA_SUPPORT, None, D3D11_SDK_VERSION, Some(&mut dev), None, None)?;
+        dev.ok_or_else(Error::empty)
+    }
+}
+
 impl Gfx {
     /// The calling thread needs a dispatcher queue.
     pub fn new() -> Result<Rc<Gfx>> {
@@ -53,7 +70,16 @@ impl Gfx {
             let d3d = d3d_device()?;
             let device = factory.CreateDevice(&d3d.cast::<IDXGIDevice>()?)?;
             let surfaces = compositor.cast::<ICompositorInterop>()?.CreateGraphicsDevice(&device)?;
-            Ok(Rc::new(Gfx { compositor, shared: Rc::new(Shared::new(&factory)?), factory, device: RefCell::new(device), d3d: RefCell::new(d3d), surfaces, generation: Cell::new(1) }))
+            Ok(Rc::new(Gfx {
+                compositor,
+                shared: Rc::new(Shared::new(&factory)?),
+                factory,
+                device: RefCell::new(device),
+                d3d: RefCell::new(d3d),
+                surfaces,
+                lively: RefCell::new(None),
+                generation: Cell::new(1),
+            }))
         }
     }
     /// Only what is needed to measure text.
@@ -66,8 +92,9 @@ impl Gfx {
     /// Call when the display changes or painting fails. Returns true when everything must be repainted.
     pub fn recover(&self) -> bool {
         unsafe {
+            let revived = self.revive();
             if self.d3d.borrow().GetDeviceRemovedReason().is_ok() {
-                return false;
+                return revived;
             }
             let made = (|| -> Result<()> {
                 let d3d = d3d_device()?;
@@ -83,23 +110,59 @@ impl Gfx {
             made.is_ok()
         }
     }
+    /// Replace the card if it went away. True if so.
+    fn revive(&self) -> bool {
+        let mut slot = self.lively.borrow_mut();
+        let Some(l) = slot.as_mut().filter(|l| unsafe { l.d3d.GetDeviceRemovedReason() }.is_err()) else { return false };
+        let made = card().or_else(|_| d3d_device()).and_then(|d3d| unsafe {
+            let device = self.factory.CreateDevice(&d3d.cast::<IDXGIDevice>()?)?;
+            l.surfaces.cast::<ICompositionGraphicsDeviceInterop>()?.SetRenderingDevice(&device)?;
+            l.d3d = d3d;
+            Ok(())
+        });
+        if made.is_ok() {
+            self.generation.set(self.generation.get() + 1);
+        }
+        made.is_ok()
+    }
     /// Give back memory kept for speed; called when nothing is open.
     pub fn trim(&self) {
         unsafe {
             self.device.borrow().ClearResources(0);
+            if let Some(d) = self.lively.borrow().as_ref().and_then(|l| l.d3d.cast::<IDXGIDevice3>().ok()) {
+                d.Trim();
+            }
             if let Ok(d) = self.d3d.borrow().cast::<IDXGIDevice3>() {
                 d.Trim();
             }
         }
     }
     pub fn layer(self: &Rc<Self>) -> Result<Layer> {
+        self.layer_on(self.surfaces.clone())
+    }
+    /// One that is painted again all the time. Without a card for it, it is like any other.
+    pub fn lively_layer(self: &Rc<Self>) -> Result<Layer> {
+        let mut slot = self.lively.borrow_mut();
+        if slot.is_none() {
+            *slot = card()
+                .and_then(|d3d| unsafe {
+                    let device = self.factory.CreateDevice(&d3d.cast::<IDXGIDevice>()?)?;
+                    Ok(Lively { d3d, surfaces: self.compositor.cast::<ICompositorInterop>()?.CreateGraphicsDevice(&device)? })
+                })
+                .ok();
+        }
+        self.layer_on(slot.as_ref().map_or(&self.surfaces, |l| &l.surfaces).clone())
+    }
+    fn layer_on(self: &Rc<Self>, surfaces: CompositionGraphicsDevice) -> Result<Layer> {
         Ok(Layer {
+            surfaces,
             visual: self.compositor.CreateSpriteVisual()?,
             brush: self.compositor.CreateSurfaceBrush()?,
             gfx: self.clone(),
             surface: RefCell::new(None),
             size: Cell::new((0, 0)),
             painted: Cell::new(0),
+            fills: Cell::new(false),
         })
     }
     /// Paint into memory instead of on screen. Pixels are premultiplied BGRA.
@@ -134,10 +197,13 @@ impl Gfx {
 pub struct Layer {
     pub visual: SpriteVisual,
     brush: CompositionSurfaceBrush,
+    surfaces: CompositionGraphicsDevice,
     gfx: Rc<Gfx>,
     surface: RefCell<Option<CompositionDrawingSurface>>,
     size: Cell<(i32, i32)>,
     painted: Cell<u64>,
+    /// The picture fills the visual, however large that is at the moment.
+    fills: Cell<bool>,
 }
 
 impl Layer {
@@ -147,9 +213,9 @@ impl Layer {
         unsafe {
             let mut slot = self.surface.borrow_mut();
             if slot.is_none() {
-                let s = self.gfx.surfaces.CreateDrawingSurface(Size { Width: px.0 as f32, Height: px.1 as f32 }, DirectXPixelFormat::B8G8R8A8UIntNormalized, DirectXAlphaMode::Premultiplied)?;
+                let s = self.surfaces.CreateDrawingSurface(Size { Width: px.0 as f32, Height: px.1 as f32 }, DirectXPixelFormat::B8G8R8A8UIntNormalized, DirectXAlphaMode::Premultiplied)?;
                 self.brush.SetSurface(&s)?;
-                self.brush.SetStretch(CompositionStretch::None)?;
+                self.brush.SetStretch(if self.fills.get() { CompositionStretch::Fill } else { CompositionStretch::None })?;
                 self.brush.SetHorizontalAlignmentRatio(0.0)?;
                 self.brush.SetVerticalAlignmentRatio(0.0)?;
                 self.visual.SetBrush(&self.brush)?;
@@ -176,6 +242,7 @@ impl Layer {
     }
     /// Pixels that scale with the visual, for things that get magnified.
     pub fn stretch(&self) -> Result<()> {
+        self.fills.set(true);
         self.brush.SetStretch(CompositionStretch::Fill)
     }
     /// The device was replaced since this was painted.

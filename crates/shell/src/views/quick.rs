@@ -102,7 +102,7 @@ pub fn draw(ui: &mut Ui, q: Quick) {
 fn head(ui: &mut Ui, a: &mut Rect, title: &str, switch: Option<(bool, Act)>) {
     let mut h = a.cut_top(36.0);
     a.cut_top(12.0);
-    ui.icon_button(h.cut_left(34.0).center(32.0, 32.0), g::BACK, tr("Back"), Act::Open(What::Quick(Quick::Main)));
+    ui.round_button(h.cut_left(34.0).center(32.0, 32.0), g::BACK, tr("Back"), Act::Open(What::Quick(Quick::Main)));
     h.cut_left(8.0);
     if let Some((on, act)) = switch {
         ui.toggle(h.cut_right(46.0), 0.0, 12.0, on, title, act);
@@ -114,18 +114,28 @@ fn head(ui: &mut Ui, a: &mut Rect, title: &str, switch: Option<(bool, Act)>) {
 #[allow(clippy::too_many_arguments)]
 fn wide(ui: &mut Ui, r: Rect, glyph: char, title: &str, sub: &str, on: bool, act: Act, more: Option<Act>) {
     let c = ui.c;
-    ui.p.fill(r, 17.0, if on { c.accent.alpha(0.24) } else { c.card });
-    let s = ui.spot(r, &format!("{title}: {sub}"), 17.0, act);
+    if on {
+        ui.p.fill_gradient(r, CARD, &[(0.0, c.accent.alpha(0.38)), (1.0, c.accent.alpha(0.18))], false);
+        ui.rim(r, CARD, 1.4);
+    } else {
+        ui.card(r);
+    }
+    let s = ui.spot(r, &format!("{title}: {sub}"), CARD, act);
     s.role = Role::Toggle(on);
     let mut a = r.inset(11.0, 0.0);
     let i = a.cut_left(36.0).center(36.0, 36.0);
-    ui.p.circle(i.cx(), i.cy(), 18.0, if on { c.accent } else { c.track });
+    if on {
+        ui.glossy(i, 18.0);
+    } else {
+        ui.p.fill(i, 18.0, c.track);
+        ui.rim(i, 18.0, 0.7);
+    }
     ui.p.icon(glyph, i, 16.0, if on { c.on_accent } else { c.text });
     a.cut_left(10.0);
     if let Some(m) = more {
         let b = a.cut_right(22.0);
         ui.p.icon(g::RIGHT, b, 11.0, c.dim);
-        ui.spot(rect(b.x - 6.0, r.y, r.right() - b.x + 6.0, r.h), &format!("{title}: {}", tr("more")), 17.0, m);
+        ui.spot(rect(b.x - 6.0, r.y, r.right() - b.x + 6.0, r.h), &format!("{title}: {}", tr("more")), CARD, m);
     }
     ui.text(title, rect(a.x, a.cy() - 18.0, a.w, 18.0), 13.0, 600, c.text);
     ui.text(sub, rect(a.x, a.cy() + 1.0, a.w, 16.0), 11.5, 400, c.dim);
@@ -135,7 +145,12 @@ fn small(ui: &mut Ui, r: Rect, glyph: char, label: &str, on: Option<bool>, act: 
     let c = ui.c;
     let lit = on == Some(true);
     let round = rect(r.cx() - 19.0, r.y + 5.0, 38.0, 38.0);
-    ui.p.fill(round, 13.0, if lit { c.accent } else { c.track });
+    if lit {
+        ui.glossy(round, 13.0);
+    } else {
+        ui.p.fill(round, 13.0, c.track);
+        ui.rim(round, 13.0, 0.7);
+    }
     ui.p.icon(glyph, round, 17.0, if lit { c.on_accent } else { c.text });
     ui.center(label, rect(r.x + 1.0, r.bottom() - 21.0, r.w - 2.0, 16.0), 10.8, if lit { 600 } else { 400 }, if lit { c.text } else { c.dim });
     let s = ui.spot(r, label, 15.0, act);
@@ -292,15 +307,15 @@ fn main(ui: &mut Ui, mut a: Rect) {
     }
     a.cut_top(8.0);
     let mut foot = a.cut_top(36.0);
-    ui.icon_button(foot.cut_right(36.0), g::POWER, tr("Power"), Act::Open(What::Menu(Menu::Power)));
-    ui.icon_button(foot.cut_right(36.0), g::SETTINGS, tr("Settings"), Act::Open(What::Settings(Page::General)));
-    ui.icon_button(foot.cut_right(36.0), g::LOCK, tr("Lock"), Act::Session(Session::Lock));
+    ui.round_button(foot.cut_right(40.0).center(34.0, 34.0), g::POWER, tr("Power"), Act::Open(What::Menu(Menu::Power)));
+    ui.round_button(foot.cut_right(40.0).center(34.0, 34.0), g::SETTINGS, tr("Settings"), Act::Open(What::Settings(Page::General)));
+    ui.round_button(foot.cut_right(40.0).center(34.0, 34.0), g::LOCK, tr("Lock"), Act::Session(Session::Lock));
     if let Some(quiet) = st.sound.mic {
-        let r = foot.cut_right(36.0);
+        let r = foot.cut_right(40.0).center(34.0, 34.0);
         if quiet {
-            ui.p.fill(r.center(32.0, 32.0), 10.0, c.bad.alpha(0.22));
+            ui.p.fill(r, 17.0, c.bad.alpha(0.55));
         }
-        ui.icon_button(r, if quiet { g::MIC_OFF } else { g::MIC }, if quiet { tr("Unmute microphone") } else { tr("Mute microphone") }, Act::Mic(!quiet));
+        ui.round_button(r, if quiet { g::MIC_OFF } else { g::MIC }, if quiet { tr("Unmute microphone") } else { tr("Mute microphone") }, Act::Mic(!quiet));
     }
     if let Some(b) = &st.battery {
         ui.p.icon(battery_glyph(b), foot.cut_left(24.0), 18.0, c.text);

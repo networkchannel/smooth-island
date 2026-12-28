@@ -696,3 +696,5 @@ Microphone on or off = Mikrofon: włącz lub wycisz
 All sound in Discord on or off = Cały dźwięk Discorda: włącz lub wycisz
 Sound of the app in front on or off = Dźwięk aplikacji na wierzchu: włącz lub wycisz
 Show = Pokaż
+Average = Średnia
+Peak = Szczyt

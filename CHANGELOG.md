@@ -3,6 +3,28 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Smooth: what they will notice, in plain words.
 
+## 0.6.109
+
+### New
+
+- The panels of the processor and the graphics card show the last minutes in a large chart, with the average and the peak.
+- The home panel tells the weather next to the date, if you chose a town.
+- The Dynamic Island glows in the colour of the cover while music plays.
+
+### Better
+
+- A new coat of paint for everything: cards with light on their upper edge, headings with a sign of their own, round buttons, softer fills in
+  sliders, bars and charts.
+- Switches and tabs slide to their new place instead of jumping.
+- The contour lines of the Sparkle themes keep to the edges of a panel, so that what is in it is easier to read.
+- The menu of an app shows its icon, and the panel of the memory how much is free.
+
+### Fixed
+
+- Animated Sparkle themes kept the processor busy, with a panel open nearly two of its cores. They are painted by the graphics card now, on
+  laptops by the one that needs less power, and take about a quarter of that.
+- The Dynamic Island no longer leaves an empty outline behind for a moment when it gets smaller.
+
 ## 0.6.108
 
 ### New

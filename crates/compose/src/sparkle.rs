@@ -276,6 +276,18 @@ pub fn paint_sparkle(
             let stroke_w = if mesh.compact { 1.0 } else { 0.9 };
             let base_a = if capsule { 0.135 } else { 0.148 };
             let stroke_style = p.round_stroke();
+            // On a panel the lines belong to its edges: in the middle there is something to read.
+            let quiet = (!mesh.compact && !capsule)
+                .then(|| {
+                    let stops = [(0.0, Color::WHITE.alpha(0.16)), (0.55, Color::WHITE.alpha(0.24)), (0.85, Color::WHITE.alpha(0.62)), (1.0, Color::WHITE.alpha(1.0))];
+                    radial_brush(dc, &stops, w * 0.5, h * 0.5, w * 0.72, h * 0.72)
+                })
+                .flatten()
+                .and_then(|b| b.cast::<ID2D1Brush>().ok());
+            let layered = quiet.is_some();
+            if layered {
+                push_layer_with(dc, None, 1.0, quiet);
+            }
             let multi_grad = cycle.fixed || (look.animating_fade() && look.directional && !cycle.holding);
             if multi_grad {
                 if let Some(br) = contour_gradient_brush(dc, w, h, look, &cycle, base_a) {
@@ -304,6 +316,9 @@ pub fn paint_sparkle(
                 } else if let Some(br) = unsafe { dc.CreateSolidColorBrush(&d2d_color(col.alpha(base_a)), None).ok() } {
                     unsafe { dc.DrawGeometry(&path, &br, stroke_w, stroke_style) };
                 }
+            }
+            if layered {
+                unsafe { dc.PopLayer() };
             }
         }
     }
@@ -380,7 +395,7 @@ pub struct SparkleSurface {
 
 impl SparkleSurface {
     pub fn new(gfx: &Rc<Gfx>) -> Result<Self> {
-        let layer = gfx.layer()?;
+        let layer = gfx.lively_layer()?;
         layer.stretch()?;
         Ok(Self {
             layer,

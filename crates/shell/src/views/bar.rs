@@ -152,7 +152,25 @@ pub fn draw(ui: &mut Ui, i: Island) {
             _ => None,
         };
     }
+    if i == Island::Pill {
+        song_light(ui);
+    }
     island(&mut Flow { ui: Some(ui), sh, c, x: 0.0, h }, st, ctx, i);
+}
+
+/// A song lights the Dynamic Island in the colour of its cover, from the side where that is.
+fn song_light(ui: &Ui) {
+    let st = ui.st;
+    let mode = st.island_visual(ui.ctx.monitor);
+    let playing = st.track.as_ref().is_some_and(|t| t.playing);
+    if !st.cfg.bar.dynamic_island || !playing || mode == IslandMode::Tucked || st.pill() != Pill::Media {
+        return;
+    }
+    let (a, col) = (ui.p.area(), on_black(music_color(st)));
+    let round = super::radius(&What::Island(Island::Pill), a.h);
+    let much = if mode == IslandMode::Full { 0.30 } else { 0.38 };
+    let r = rect(a.x, a.y, (a.w * 0.72).max(a.h), a.h);
+    ui.p.fill_gradient(r, round, &[(0.0, col.alpha(much)), (0.45, col.alpha(much * 0.34)), (1.0, col.alpha(0.0))], true);
 }
 
 /// What an island says, in words.
@@ -285,7 +303,7 @@ fn gauge_colored(f: &mut Flow, v: f32, glyph: char, di: bool, z: f32, col: Color
 }
 /// An icon of the font, or the graphics card, which the font does not have: a board with two
 /// fans, the same on both sides so that it sits in the middle of its ring.
-fn sign(p: &Painter, glyph: char, r: Rect, size: f32, col: Color) {
+pub fn sign(p: &Painter, glyph: char, r: Rect, size: f32, col: Color) {
     if glyph != g::GPU {
         return p.icon(glyph, r, size, col);
     }

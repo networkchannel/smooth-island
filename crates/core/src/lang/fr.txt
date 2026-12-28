@@ -697,3 +697,5 @@ Microphone on or off = Micro : couper ou réactiver
 All sound in Discord on or off = Tout le son de Discord : couper ou réactiver
 Sound of the app in front on or off = Son de l'appli au premier plan : couper ou remettre
 Show = Afficher
+Average = Moyenne
+Peak = Pointe

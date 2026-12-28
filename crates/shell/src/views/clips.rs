@@ -41,6 +41,7 @@ pub fn draw(ui: &mut Ui) {
         top.cut_left(10.0);
         // The shape of the field it stands next to.
         ui.p.fill(b, 14.0, c.well);
+        ui.rim(b, 14.0, 0.45);
         ui.p.icon(g::DELETE, b, 16.0, c.dim);
         let clear = tr("Clear everything");
         // Without words on it, it says them when pointed at.

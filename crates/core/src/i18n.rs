@@ -484,7 +484,7 @@ mod tests {
             assert!(w.short.iter().all(|s| w.days.iter().any(|d| d.contains(s))) && w.at.iter().all(|a| w.joiners.contains(a)), "{}: @add_short or @add_at", l.code);
         }
         /// Texts of smooth-island itself, not of Smooth.
-        const OWN: usize = 137;
+        const OWN: usize = 139;
         let first = find("pl").unwrap().texts();
         for l in LOCALES.iter().skip(1) {
             let c = l.texts();
