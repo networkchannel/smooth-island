@@ -189,6 +189,10 @@ impl Bitmap {
         assert_eq!(bgra.len(), (w * h * 4) as usize);
         Rc::new(Bitmap { w, h, bgra, gpu: RefCell::new(None) })
     }
+    /// Let go of the copy to paint with, which takes as much memory again. The next painting makes a new one.
+    pub fn forget(&self) {
+        *self.gpu.borrow_mut() = None;
+    }
 }
 
 pub struct Painter<'a> {
@@ -483,6 +487,33 @@ impl<'a> Painter<'a> {
             if let Ok(br) = self.dc.CreateBitmapBrush(&img, Some(&props), Some(&D2D1_BRUSH_PROPERTIES { opacity: 1.0, transform: m })) {
                 self.dc.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: r(a), radiusX: radius, radiusY: radius }, &br);
             }
+        }
+    }
+    /// A mark given as an SVG path in a square of 24.
+    pub fn mark(&self, path: &str, a: Rect, col: Color) {
+        use windows::Win32::UI::Shell::SHCreateMemStream;
+        if !self.sees(a) || path.is_empty() {
+            return;
+        }
+        let part = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+        let svg = format!(
+            r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill="#{:02x}{:02x}{:02x}" fill-opacity="{}" d="{path}"/></svg>"##,
+            part(col.r),
+            part(col.g),
+            part(col.b),
+            col.a
+        );
+        unsafe {
+            let Ok(dc) = self.dc.cast::<ID2D1DeviceContext5>() else { return };
+            let Some(stream) = SHCreateMemStream(Some(svg.as_bytes())) else { return };
+            let Ok(doc) = dc.CreateSvgDocument(&stream, D2D_SIZE_F { width: a.w, height: a.h }) else { return };
+            let mut was = Matrix3x2::default();
+            dc.GetTransform(&mut was);
+            // Moved before everything else that applies here.
+            let m = Matrix3x2 { M31: a.x * was.M11 + a.y * was.M21 + was.M31, M32: a.x * was.M12 + a.y * was.M22 + was.M32, ..was };
+            dc.SetTransform(&m);
+            dc.DrawSvgDocument(&doc);
+            dc.SetTransform(&was);
         }
     }
     /// An outline whose colour changes, across or from top to bottom.

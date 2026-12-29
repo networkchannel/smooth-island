@@ -213,7 +213,16 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
         "windows" => What::Windows("Notes".into()),
         "media-preview" | "media-paused" => {
             let id = "MSEdge";
-            st.players.push(os::media::Player { key: 1, title: String::new(), app: id.into(), playing: name == "media-preview", can_play_pause: true, can_prev: true, can_next: true });
+            st.players.push(os::media::Player {
+                key: 1,
+                title: String::new(),
+                artist: String::new(),
+                app: id.into(),
+                playing: name == "media-preview",
+                can_play_pause: true,
+                can_prev: true,
+                can_next: true,
+            });
             st.owner.insert(401, id.into());
             st.wins.push(os::wins::Win { hwnd: 401, title: "Northern Lights – The Quiet Hours".into(), aumid: id.into(), exe: String::new(), pid: 1, minimized: true, monitor: 1 });
             What::Windows(id.into())
@@ -223,7 +232,7 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             let muted = name == "discord-muted";
             st.discord = (name != "discord-waiting").then_some(os::discord::Voice { window: 501, muted, deafened: muted });
             if name == "discord-media" {
-                st.players.push(os::media::Player { key: 1, title: String::new(), app: id.into(), playing: true, can_play_pause: true, can_prev: true, can_next: true });
+                st.players.push(os::media::Player { key: 1, title: String::new(), artist: String::new(), app: id.into(), playing: true, can_play_pause: true, can_prev: true, can_next: true });
             }
             st.owner.insert(501, id.into());
             st.wins.push(os::wins::Win { hwnd: 501, title: "General - Discord".into(), aumid: id.into(), exe: "Discord.exe".into(), pid: 1, minimized: true, monitor: 1 });
@@ -306,12 +315,19 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
                             key,
                             app: app.to_string(),
                             title: title.to_string(),
+                            artist: String::new(),
                             playing: *playing,
                             can_play_pause: true,
                             can_prev: false,
                             can_next: false,
                         })
                         .collect();
+                } else if let Some(s) = smooth_core::service::ALL.iter().find(|s| mode.strip_prefix("play:").is_some_and(|m| s.name.eq_ignore_ascii_case(m))) {
+                    // What a browser says about a page that says nothing about itself.
+                    if let Some(t) = &mut st.track {
+                        (t.app, t.title, t.artist, t.duration, t.position) = ("Brave".into(), s.name.into(), String::new(), 8569.0, 3000.0);
+                    }
+                    st.find_services();
                 } else if mode != "music" {
                     st.track = None;
                 }
@@ -585,7 +601,7 @@ pub fn view(p: &mut Painter, st: &State, ctx: Ctx, w: &What, r: Rect) -> Out {
             p.stroke(r, q, 2.0, st.pal.accent);
         }
         // The live compositor inserts indicators behind the icon layers.
-        for s in out.sprites.iter().rev().filter(|s| matches!(s.draw, Drawn::Dot(_))).chain(out.sprites.iter().filter(|s| !matches!(s.draw, Drawn::Dot(_)))) {
+        for s in out.sprites.iter().rev().filter(|s| matches!(s.draw, Drawn::Dot(_) | Drawn::Tile(_))).chain(out.sprites.iter().filter(|s| !matches!(s.draw, Drawn::Dot(_) | Drawn::Tile(_)))) {
             draw_sprite(p, &st.pal, &s.draw, s.r);
         }
         if let Some((r, c)) = out.wave {

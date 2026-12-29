@@ -192,6 +192,10 @@ impl Motion {
     pub fn popover(&self) -> Duration {
         self.time(165.0)
     }
+    /// The colour of the island changing tone, from its last colour to the new one.
+    pub fn tone(&self) -> Duration {
+        self.time(320.0)
+    }
     /// Coming over the edge of the screen. `near` is 1 at the pointer and falls to 0 far from it:
     /// what is close swings the most, so the bar looks fullest where the pointer is.
     pub fn emerge(&self, near: f32) -> Option<Spring> {

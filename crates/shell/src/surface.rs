@@ -1,6 +1,6 @@
 //! A piece of glass together with what is in it. Painting happens only here; everything that
 //! moves is handed to the compositor.
-use crate::state::{Field, State, What};
+use crate::state::{Field, Pill, State, What};
 use crate::ui::{draw_sprite, Ctx, Drawn, Glide, Out, Spot, Sprite, Ui};
 use crate::views;
 use smooth_compose::glass::{fade, go, scale, zoom};
@@ -66,11 +66,13 @@ struct Slides {
     under: ContainerVisual,
     over: ContainerVisual,
     all: HashMap<String, (ContainerVisual, Frame, Glide)>,
+    /// When each one last moved: a wheel notch or a dragged slider moves it again and again.
+    last: HashMap<String, Instant>,
 }
 impl Slides {
     fn new(cx: &Cx) -> Result<Slides> {
         let c = &cx.gfx.compositor;
-        Ok(Slides { under: c.CreateContainerVisual()?, over: c.CreateContainerVisual()?, all: HashMap::new() })
+        Ok(Slides { under: c.CreateContainerVisual()?, over: c.CreateContainerVisual()?, all: HashMap::new(), last: HashMap::new() })
     }
     /// `scrolled`: what they move with, how much of it can be seen, and how high it is in all, in pixels.
     fn match_up(&mut self, cx: &Cx, list: &[Glide], scrolled: Option<(&ContainerVisual, f32, f32)>) -> Result<()> {
@@ -82,6 +84,16 @@ impl Slides {
             let was = old.remove(&g.key);
             let (holder, frame, was) = match was {
                 Some(x) if x.2.within == g.within && x.2.under == g.under => x,
+                // The place it is in moved (the bar it sits in grew): the holder glides there with it.
+                // Not with a scrolled part, which is laid out for the place it was made in.
+                Some(x) if x.2.under == g.under && scrolled.is_none() => {
+                    let on = cx.motion.follow();
+                    x.1.room((home.w, home.h))?;
+                    for (n, v) in [(h!("Offset.X"), home.x), (h!("Offset.Y"), home.y), (h!("Size.X"), home.w), (h!("Size.Y"), home.h)] {
+                        go(&x.0, n, None, v, on, Duration::ZERO)?;
+                    }
+                    x
+                }
                 other => {
                     if let Some((v, _, w)) = other {
                         host(w.under).Children()?.Remove(&v)?;
@@ -101,9 +113,17 @@ impl Slides {
             if was.col != g.col {
                 frame.blend(cx.gfx, g.col, cx.motion.content_in())?;
             }
-            frame.go(rect((g.r.x - g.within.x) * k, (g.r.y - g.within.y) * k, g.r.w * k, g.r.h * k), g.q * k, cx.motion.follow(), Duration::ZERO)?;
+            // Within a fifth of a second of the last move it is quicker, so that it keeps up with the hand.
+            let now = Instant::now();
+            let fast = self.last.get(&g.key).is_some_and(|t| now.duration_since(*t) < Duration::from_millis(200));
+            if was.r != g.r {
+                self.last.insert(g.key.clone(), now);
+            }
+            let on = if fast { cx.motion.bar_slide() } else { cx.motion.follow() };
+            frame.go(rect((g.r.x - g.within.x) * k, (g.r.y - g.within.y) * k, g.r.w * k, g.r.h * k), g.q * k, on, Duration::ZERO)?;
             self.all.insert(g.key.clone(), (holder, frame, g.clone()));
         }
+        self.last.retain(|key, _| list.iter().any(|g| g.key == *key));
         for (_, (v, _, g)) in old {
             if g.under { &self.under } else { &self.over }.Children()?.Remove(&v)?;
         }
@@ -342,6 +362,8 @@ pub struct Page {
     turned: bool,
     /// Follows the pointer, so it is not told where to be.
     pub held: Option<String>,
+    /// The light of a hover on it, and the frame of the keyboard.
+    hues: (Color, Color),
     pub out: Out,
 }
 
@@ -379,6 +401,7 @@ impl Page {
             gone: vec![],
             turned: false,
             held: None,
+            hues: (cx.st.pal.glow, cx.st.pal.text),
             out: Out::default(),
         })
     }
@@ -401,6 +424,7 @@ impl Page {
     /// chrome, so the list cross-fades and starts at its top, however alike the two lists are.
     fn paint(&mut self, cx: &Cx, glass: &Glass, w: &What, at: Rect, swap: bool) -> Result<()> {
         let k = cx.scale;
+        self.hues = views::hues(cx.st, w);
         let p = px(at, k);
         if (p.w, p.h) != (self.size.w, self.size.h) {
             self.size = p;
@@ -554,9 +578,9 @@ impl Page {
             let was = old.remove(&s.key);
             let fresh = was.is_none();
             let mut live = was.unwrap_or(Live { sprite: s.clone(), pic: None, dot: None, wave: None, target: None });
-            let q = r.h / 2.0;
+            let q = if matches!(s.draw, Drawn::Tile(_)) { crate::ui::TILE * k } else { r.h / 2.0 };
             match &s.draw {
-                Drawn::Dot(col) => {
+                Drawn::Dot(col) | Drawn::Tile(col) => {
                     if live.dot.is_none() {
                         let f = Frame::new(cx.gfx, (self.size.w * 4.0, self.size.h * 2.0), 0.0, *col)?;
                         kids.InsertAtBottom(&f.visual)?;
@@ -725,7 +749,7 @@ impl Page {
         }
         let time = cx.motion.bloom();
         let Some(((x, y), (r, q))) = at.zip(self.spot(p).and_then(|s| Some((s.r, s.glow?)))).filter(|_| !time.is_zero()) else { return Ok(()) };
-        let c = cx.st.pal.glow;
+        let c = self.hues.0;
         let light = c.alpha((c.a * 3.2).min(0.5));
         // Above what is painted, below what moves.
         let (host, above, x, y): (_, Visual, _, _) = match (p, &self.body) {
@@ -818,7 +842,7 @@ impl Page {
         match glow {
             Some((Place::Chrome(_), r, q)) => {
                 if self.hover.is_none() {
-                    let f = Frame::new(cx.gfx, (self.size.w, self.size.h), 0.0, cx.st.pal.glow)?;
+                    let f = Frame::new(cx.gfx, (self.size.w, self.size.h), 0.0, self.hues.0)?;
                     self.root.Children()?.InsertAbove(&f.visual, &self.chrome.visual)?;
                     self.hover = Some(f);
                 }
@@ -855,7 +879,8 @@ impl Page {
         }
         let Some((p, r, q)) = p.and_then(|p| self.spot(p).map(|s| (p, s.r, s.glow.unwrap_or(10.0)))) else { return Ok(()) };
         let k = cx.scale;
-        let make = |w: f32, h: f32| Frame::new(cx.gfx, (w, h), (2.0 * k).round(), cx.st.pal.text);
+        let ink = self.hues.1;
+        let make = |w: f32, h: f32| Frame::new(cx.gfx, (w, h), (2.0 * k).round(), ink);
         match p {
             Place::Chrome(_) => {
                 if self.focus.is_none() {
@@ -920,6 +945,22 @@ impl Page {
     }
 }
 
+/// What repaints in place when it changes size: a timer, the clock, a level. They change every second
+/// or every wheel notch, so a fade would only lag behind them.
+fn steady(p: &Pill) -> bool {
+    matches!(p, Pill::Timer | Pill::Level(_) | Pill::Idle)
+}
+
+/// Scale of the content when a page changes: (where the new one starts, where the old one ends).
+/// The island's content stays inside its capsule, so it never grows past it while the shape moves.
+fn page_scale(island: bool) -> (f32, f32) {
+    if island {
+        (0.95, 0.96)
+    } else {
+        (0.90, 0.91)
+    }
+}
+
 pub struct Surface {
     pub what: What,
     key: views::Key,
@@ -958,9 +999,6 @@ impl Surface {
         if change == views::Change::InPlace && other && !views::flows(&self.what, what) {
             change = views::Change::Page;
         }
-        let was_h = self.rect.h;
-        // Same size: the new content still takes over with a small breath.
-        let island = |k: f32| if (k - 1.0).abs() < 0.05 { 0.93 } else { k.clamp(0.60, 1.35) };
         self.what = what.clone();
         let sized = (px(r, cx.scale).w, px(r, cx.scale).h) != (self.page.size.w, self.page.size.h);
         if change == views::Change::Content {
@@ -985,19 +1023,34 @@ impl Surface {
             next.paint(cx, &self.glass, what, r, false)?;
             let (out, into) = (cx.motion.content_out(), cx.motion.content_in());
             let (ax, ay) = self.glass.anchor();
+            let (from, to_out) = page_scale(morph);
             if !into.is_zero() {
                 let in_spring = spring.or(cx.motion.panel());
+                // The island's content comes in a touch after the old one has left.
+                let late = if morph { out.mul_f32(0.6) } else { out.mul_f32(0.42) };
                 for v in [&next.root, &next.above] {
-                    fade(v, Some(0.0), 1.0, into, out.mul_f32(0.42))?;
-                    // It opens up together with the glass. In the island it starts at the size of
-                    // what was there, so both grow as one thing.
+                    fade(v, Some(0.0), 1.0, into, late)?;
+                    // It opens up together with the glass.
                     v.SetCenterPoint(Vector3 { X: next.size.w * ax, Y: next.size.h * ay, Z: 0.0 })?;
-                    scale(v, Some(if morph { island(was_h / r.h.max(1.0)) } else { 0.90 }), 1.0, in_spring, Duration::ZERO)?;
+                    scale(v, Some(from), 1.0, in_spring, Duration::ZERO)?;
                 }
             }
             let was = std::mem::replace(&mut self.page, next);
-            was.leave(out, (ax, ay), if morph { island(r.h / was_h.max(1.0)) } else { 0.91 })?;
+            was.leave(out, (ax, ay), to_out)?;
             self.old.push((was, Instant::now() + out));
+        } else if morph && sized && !other && self.old.is_empty() && !steady(&cx.st.pill()) && !cx.motion.content_in().is_zero() {
+            // The same page at another size: it fades into the new one, without a scale, while the
+            // capsule travels. Painting in place would cut the content at the ends of the capsule.
+            let into = cx.motion.content_in();
+            let mut next = Page::new(cx, &self.glass)?;
+            next.paint(cx, &self.glass, what, r, false)?;
+            for v in [&next.root, &next.above] {
+                fade(v, Some(0.0), 1.0, into, Duration::ZERO)?;
+            }
+            let (ax, ay) = self.glass.anchor();
+            let was = std::mem::replace(&mut self.page, next);
+            was.leave(into, (ax, ay), 1.0)?;
+            self.old.push((was, Instant::now() + into));
         } else if sized || other || dirty & views::topics(what) != 0 {
             self.page.paint(cx, &self.glass, what, r, false)?;
         }
@@ -1061,5 +1114,21 @@ mod tests {
         assert_eq!(ring_spring(s, true), None);
         assert_eq!(ring_spring(None, false), None);
         assert_eq!(ring_spring(None, true), None);
+    }
+
+    #[test]
+    fn island_content_never_outgrows_its_capsule() {
+        let (from, to) = page_scale(true);
+        assert!((0.94..=0.96).contains(&from));
+        assert!((0.95..=0.96).contains(&to));
+        assert_eq!(page_scale(false), (0.90, 0.91));
+    }
+
+    #[test]
+    fn timers_and_levels_repaint_in_place() {
+        assert!(steady(&Pill::Timer));
+        assert!(steady(&Pill::Idle));
+        assert!(!steady(&Pill::Media));
+        assert!(!steady(&Pill::Toast));
     }
 }

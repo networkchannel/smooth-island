@@ -141,7 +141,11 @@ pub enum Drawn {
     Icon(Rc<Bitmap>, f32),
     /// Name to take a letter from while there is no icon.
     Letter(String),
+    /// An icon with the number of its notifications on its corner.
+    Badged(Rc<Bitmap>, usize),
     Dot(Color),
+    /// A square with soft corners, behind what is active.
+    Tile(Color),
     /// The mark of Start.
     Mark,
 }
@@ -150,7 +154,8 @@ impl PartialEq for Drawn {
         match (self, o) {
             (Drawn::Icon(a, x), Drawn::Icon(b, y)) => Rc::ptr_eq(a, b) && x == y,
             (Drawn::Letter(a), Drawn::Letter(b)) => a == b,
-            (Drawn::Dot(a), Drawn::Dot(b)) => a == b,
+            (Drawn::Badged(a, x), Drawn::Badged(b, y)) => Rc::ptr_eq(a, b) && x == y,
+            (Drawn::Dot(a), Drawn::Dot(b)) | (Drawn::Tile(a), Drawn::Tile(b)) => a == b,
             (Drawn::Mark, Drawn::Mark) => true,
             _ => false,
         }
@@ -500,11 +505,24 @@ pub fn letter(p: &Painter, c: &Palette, name: &str, r: Rect) {
     p.text(&l, r, Ui::style(r.h * 0.5, 600, c.dim, Align::Center));
 }
 
+/// The corners of a `Drawn::Tile`.
+pub const TILE: f32 = 12.0;
 pub fn draw_sprite(p: &Painter, c: &Palette, d: &Drawn, r: Rect) {
     match d {
         Drawn::Icon(b, o) => p.image_fit(b, r, *o),
         Drawn::Letter(n) => letter(p, c, n, r),
+        Drawn::Badged(b, n) => {
+            p.image_fit(b, r, 1.0);
+            let s = (r.h * 0.56).round();
+            let at = rect(r.right() - s, r.y, s, s);
+            let text = if *n > 9 { "9+".to_string() } else { n.to_string() };
+            // Dark around it, so that it stands off from an icon of any colour.
+            p.fill(at, s / 2.0, Color::BLACK.alpha(0.55));
+            p.fill(at.inset(0.75, 0.75), s / 2.0, crate::views::island::ALERT);
+            p.text(&text, at, Ui::style(s * if *n > 9 { 0.56 } else { 0.70 }, 700, Color::WHITE, Align::Center));
+        }
         Drawn::Dot(col) => p.fill(r, r.h / 2.0, *col),
+        Drawn::Tile(col) => p.fill(r, TILE, *col),
         // Four drops around a point.
         Drawn::Mark => {
             for (dx, dy) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {

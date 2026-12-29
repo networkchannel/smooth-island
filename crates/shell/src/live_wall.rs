@@ -5,7 +5,6 @@ use smooth_compose::glass::{fade, ui_color};
 use smooth_compose::{Align, Gfx, Layer, TextStyle};
 use smooth_core::color::Color;
 use smooth_core::rect;
-use smooth_platform::image::Pixels;
 use std::rc::Rc;
 use std::time::Duration;
 use windows::core::*;
@@ -24,8 +23,8 @@ pub struct LiveWall {
     root: ContainerVisual,
     flow: Flow,
     clock: Option<Clock>,
-    /// The picture it was made of, and the desktop it covers.
-    picture: Rc<Pixels>,
+    /// Which picture it was made of, and the desktop it covers.
+    picture: u64,
     area: (i32, i32, i32, i32),
     _target: DesktopWindowTarget,
     paused: bool,
@@ -158,12 +157,16 @@ pub fn area() -> (i32, i32, i32, i32) {
 }
 
 impl LiveWall {
-    pub fn new(gfx: &Rc<Gfx>, picture: &Rc<Pixels>) -> Option<Self> {
+    pub fn new(gfx: &Rc<Gfx>, picture: &crate::jobs::Whole) -> Option<Self> {
         Self::try_new(gfx, picture).ok()
     }
-    /// Whether it still shows this picture on this desktop. Its window goes when Explorer does.
-    pub fn is(&self, picture: &Rc<Pixels>) -> bool {
-        Rc::ptr_eq(&self.picture, picture) && self.area == area() && unsafe { IsWindow(Some(HWND(self.hwnd as _))) }.as_bool()
+    /// Whether it shows this picture.
+    pub fn is(&self, picture: &crate::jobs::Whole) -> bool {
+        self.picture == picture.id
+    }
+    /// Whether it still is on this desktop. Its window goes when Explorer does.
+    pub fn stands(&self) -> bool {
+        self.area == area() && unsafe { IsWindow(Some(HWND(self.hwnd as _))) }.as_bool()
     }
     pub fn clock(&mut self, gfx: &Rc<Gfx>, face: Option<Face>) {
         let done = match (face, &mut self.clock) {
@@ -181,7 +184,8 @@ impl LiveWall {
         }
     }
 
-    fn try_new(gfx: &Rc<Gfx>, picture: &Rc<Pixels>) -> Result<Self> {
+    fn try_new(gfx: &Rc<Gfx>, whole: &crate::jobs::Whole) -> Result<Self> {
+        let picture = &whole.picture;
         ensure_class()?;
         let (parent, defview) = desktop_anchor().ok_or_else(|| Error::from_hresult(E_FAIL))?;
         let area = area();
@@ -220,7 +224,7 @@ impl LiveWall {
         })();
         match setup {
             Ok((root, target, flow)) => {
-                Ok(Self { hwnd: hwnd.0 as isize, parent: parent.0 as isize, defview: defview.0 as isize, root, flow, clock: None, picture: picture.clone(), area, _target: target, paused: false })
+                Ok(Self { hwnd: hwnd.0 as isize, parent: parent.0 as isize, defview: defview.0 as isize, root, flow, clock: None, picture: whole.id, area, _target: target, paused: false })
             }
             Err(e) => {
                 unsafe {

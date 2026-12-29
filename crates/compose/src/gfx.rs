@@ -52,11 +52,13 @@ struct Lively {
     surfaces: CompositionGraphicsDevice,
 }
 /// On the card that needs the least power, so that the fast one of a laptop stays asleep.
-fn card() -> Result<ID3D11Device> {
+/// The driver gets no threads of its own: what is drawn here is small, and they cost some 20 MB.
+pub(crate) fn card() -> Result<ID3D11Device> {
     unsafe {
         let adapter: IDXGIAdapter = CreateDXGIFactory1::<IDXGIFactory6>()?.EnumAdapterByGpuPreference(0, DXGI_GPU_PREFERENCE_MINIMUM_POWER)?;
         let mut dev = None;
-        D3D11CreateDevice(&adapter, D3D_DRIVER_TYPE_UNKNOWN, HMODULE::default(), D3D11_CREATE_DEVICE_BGRA_SUPPORT, None, D3D11_SDK_VERSION, Some(&mut dev), None, None)?;
+        let how = D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_PREVENT_INTERNAL_THREADING_OPTIMIZATIONS;
+        D3D11CreateDevice(&adapter, D3D_DRIVER_TYPE_UNKNOWN, HMODULE::default(), how, None, D3D11_SDK_VERSION, Some(&mut dev), None, None)?;
         dev.ok_or_else(Error::empty)
     }
 }

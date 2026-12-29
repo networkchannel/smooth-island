@@ -314,6 +314,10 @@ impl Glass {
     }
 
     pub fn style(&self, s: &GlassStyle, p: &Palette) -> Result<()> {
+        self.style_in(s, p, Duration::from_millis(320))
+    }
+    /// Like `style`, with a change of colour taking `time`: zero, and it is at once.
+    pub fn style_in(&self, s: &GlassStyle, p: &Palette, time: Duration) -> Result<()> {
         let c = &self.gfx.compositor;
         // The capsule's tint is opaque. A second black pass behind the
         // antialiased edge can leave a dark fringe at fractional DPI.
@@ -372,6 +376,8 @@ impl Glass {
             if s.shadow.is_none() { bar_colors(p, capsule, s.tone) } else { ([p.tint.0, p.tint.0.mix(p.tint.1, 0.5), p.tint.1], [p.rim, p.rim.alpha(p.rim.a * 0.65), p.rim.alpha(p.rim.a * 0.3)]) };
         let fill = gradient(colors, if s.shadow.is_none() { 0.36 } else { 0.5 })?;
         let was = self.capsule.replace(capsule.then_some((colors, s.tone)));
+        // A change of colour glides, from where the stops are now, so that one in the middle goes on from there.
+        let glide = Some(time).filter(|t| !t.is_zero()).filter(|_| capsule && was.is_some_and(|w| w.0 != colors));
         if let Some(sp) = s.sparkle.clone().filter(SparkleLook::active) {
             let mut slot = self.sparkle.borrow_mut();
             if slot.is_none() {
@@ -386,16 +392,13 @@ impl Glass {
         } else {
             *self.sparkle.borrow_mut() = None;
             *self.sparkle_cfg.borrow_mut() = None;
-            if let Some((from, _)) = was.filter(|w| capsule && w.0 != colors) {
-                for ((stop, from), to) in fill.ColorStops()?.into_iter().zip(from).zip(colors) {
-                    let a = c.CreateColorKeyFrameAnimation()?;
-                    a.InsertKeyFrame(0.0, ui_color(from))?;
-                    a.InsertKeyFrame(1.0, ui_color(to))?;
-                    a.SetDuration(span(Duration::from_millis(320)))?;
-                    stop.StartAnimation(h!("Color"), &a)?;
-                }
+            let moved = match (glide, self.tint.Brush().ok()) {
+                (Some(t), Some(b)) => tween(c, &b, &colors, t)?,
+                _ => false,
+            };
+            if !moved {
+                self.tint.SetBrush(&fill)?;
             }
-            self.tint.SetBrush(&fill)?;
         }
         let rim_shape = self.rim.Shapes()?.GetAt(0)?.cast::<CompositionSpriteShape>()?;
         rim_shape.SetStrokeThickness(1.0)?;
@@ -408,7 +411,14 @@ impl Glass {
             }
             rim_shape.SetStrokeBrush(&b)?;
         } else {
-            rim_shape.SetStrokeBrush(&gradient(rim, 0.5)?)?;
+            // The rim glides with the tint: a new brush would jump.
+            let moved = match (glide, rim_shape.StrokeBrush().ok()) {
+                (Some(t), Some(b)) => tween(c, &b, &rim, t)?,
+                _ => false,
+            };
+            if !moved {
+                rim_shape.SetStrokeBrush(&gradient(rim, 0.5)?)?;
+            }
         }
 
         self.shadow.SetIsVisible(s.shadow.is_some())?;
@@ -852,6 +862,24 @@ pub fn go(o: &impl Interface, name: &HSTRING, from: Option<f32>, to: f32, on: Op
 }
 pub fn scale(v: &impl Interface, from: Option<f32>, to: f32, on: Option<Spring>, after: Duration) -> Result<()> {
     SIDES.iter().try_for_each(|n| go(v, n, from, to, on, after))
+}
+
+/// Send the stops of a gradient to new colours over `time`, from where they are now. False when the
+/// brush is not a gradient with as many stops: the caller makes a new one.
+fn tween(c: &Compositor, brush: &CompositionBrush, colors: &[Color], time: Duration) -> Result<bool> {
+    let Ok(lg) = brush.cast::<CompositionLinearGradientBrush>() else { return Ok(false) };
+    let stops = lg.ColorStops()?;
+    if stops.Size()? as usize != colors.len() {
+        return Ok(false);
+    }
+    for (stop, col) in stops.into_iter().zip(colors) {
+        // No key frame at the start: it goes on from the colour it has, even in the middle of a glide.
+        let a = c.CreateColorKeyFrameAnimation()?;
+        a.InsertKeyFrameWithEasingFunction(1.0, ui_color(*col), &ease(c)?)?;
+        a.SetDuration(span(time))?;
+        stop.StartAnimation(h!("Color"), &a)?;
+    }
+    Ok(true)
 }
 
 /// Quick start, long soft landing.

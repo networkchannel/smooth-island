@@ -181,6 +181,8 @@ pub struct Overlay {
     alone: bool,
     /// What was out of sight goes to its new place unseen.
     unseen: bool,
+    /// What the pill was asked to repaint while it was out of sight; painted when it comes back.
+    missed: u32,
     /// Something is full screen here, and the edge belongs to it.
     kept_off: bool,
     hide_at: Option<Instant>,
@@ -244,6 +246,7 @@ impl Overlay {
             side: Side::Here,
             alone: false,
             unseen: false,
+            missed: 0,
             kept_off: false,
             hide_at: None,
             sparkle_paused: false,
@@ -391,14 +394,12 @@ impl Overlay {
                     let di_pill = st.cfg.bar.dynamic_island && *i == Island::Pill;
                     let grew = r.h > s.rect.h || (r.h == s.rect.h && r.w > s.rect.w);
                     let moved_edge = switched && *i == Island::Pill;
-                    // More than another word on it.
-                    let reshaped = di_pill && was_island && is_island && (r.h - s.rect.h).abs() >= 4.0;
                     if moved_edge {
                         s.glass.set_anchor(0.5, if is_top(st, *i) { 0.0 } else { 1.0 })?;
                     }
                     let tone = st.islands.get(&self.m.id).and_then(|i| i.tone);
                     if opens || closes || moved_edge || di_pill && is_island && s.glass.tone() != tone {
-                        s.glass.style(&self.island_style(st, &what), &st.pal)?;
+                        s.glass.style_in(&self.island_style(st, &what), &st.pal, motion.tone())?;
                     }
                     // Reserve the secondary impulse for deliberate panel transitions.
                     let spring = if held || unseen || moved_edge {
@@ -416,15 +417,22 @@ impl Overlay {
                     } else {
                         motion.panel()
                     };
-                    s.update(&cx, &what, *r, dirty, spring)?;
+                    // Out of sight the pill is not repainted: what changed is painted when it comes back.
+                    let paint = if *i != Island::Pill {
+                        dirty
+                    } else if self.side.shows(Island::Pill) {
+                        dirty | std::mem::take(&mut self.missed)
+                    } else {
+                        self.missed |= dirty;
+                        0
+                    };
+                    s.update(&cx, &what, *r, paint, spring)?;
                     if di_pill && !held && !unseen {
                         if opens {
                             let _ = s.glass.hover_scale(1.0, motion.island_collapse());
                             let _ = s.glass.jelly(motion.island_jelly(true), true, 0.60);
                         } else if closes {
                             let _ = s.glass.jelly(motion.island_jelly(false), false, 0.45);
-                        } else if reshaped {
-                            let _ = s.glass.jelly(motion.island_jelly(grew), grew, 0.40);
                         }
                     }
                     if opens || held {
@@ -899,12 +907,9 @@ impl Overlay {
     /// An island rises to meet the pointer.
     pub fn lift(&self, st: &State, i: Island, up: bool, motion: Motion) {
         let Some(s) = self.surface(Slot::Bar(i)).filter(|s| i != Island::Apps && matches!(s.what, What::Island(_))) else { return };
-        let di_pill = st.cfg.bar.dynamic_island && i == Island::Pill;
+        // No scale on the island: it would resample the text while it is being read. A whole-pixel lift is enough.
         let dy = if is_top(st, i) { 1.5 } else { -1.5 } * self.scale;
         let _ = s.glass.lift(if up && !motion.reduced { dy.round() } else { 0.0 }, motion.feedback());
-        if di_pill {
-            let _ = s.glass.hover_scale(if up && !motion.reduced { 1.012 } else { 1.0 }, motion.island_morph(up));
-        }
     }
     /// Would something of this size show here, with the pointer there on the desktop?
     pub fn touches(&self, (w, h): (f32, f32), at: (i32, i32)) -> bool {
@@ -955,13 +960,14 @@ impl Overlay {
         let time = motion.flight();
         let k = self.scale;
         let pill = self.surface(Slot::Bar(Island::Pill)).filter(|s| !time.is_zero() && self.side.shows(Island::Pill) && matches!(s.what, What::Island(_)))?.rect;
-        let to = px(views::bar::shot_place(st, self.m.id)?.offset(pill.x, pill.y), k);
+        let (place, round) = views::bar::shot_place(st, self.m.id)?;
+        let to = px(place.offset(pill.x, pill.y), k);
         // As large as the pointer can hold, and all of it on the screen.
         let w = (f.width * k).min(self.m.w as f32 / 3.0);
         let h = w * to.h / to.w;
         let on = |at: i32, size: f32, all: i32| (at as f32 - size / 2.0).clamp(12.0 * k, (all as f32 - size - 12.0 * k).max(12.0 * k));
         let from = rect(on(at.0 - self.m.x, w, self.m.w), on(at.1 - self.m.y, h, self.m.h), w, h);
-        let v = smooth_compose::play::fly(&self.gfx, b, k, from, to, views::bar::SHOT_ROUND * k, f.fresh, time).ok()?;
+        let v = smooth_compose::play::fly(&self.gfx, b, k, from, to, round * k, f.fresh, time).ok()?;
         self.panels.Children().and_then(|c| c.InsertAtTop(&v)).ok()?;
         self.shot_flight = Some(v);
         Some(time)

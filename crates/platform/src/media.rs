@@ -90,6 +90,7 @@ pub struct Player {
     pub key: u64,
     pub app: String,
     pub title: String,
+    pub artist: String,
     pub playing: bool,
     pub can_play_pause: bool,
     pub can_prev: bool,
@@ -122,10 +123,13 @@ impl Transport {
         let info = self.session.GetPlaybackInfo()?;
         let c = info.Controls()?;
         let playing = info.PlaybackStatus()? == GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing;
+        let said = self.session.TryGetMediaPropertiesAsync().and_then(|p| p.join());
+        let text = |t: Result<HSTRING>| t.map(|t| t.to_string()).unwrap_or_default();
         Ok(Player {
             key: self.key,
             app: self.app.clone(),
-            title: self.session.TryGetMediaPropertiesAsync().and_then(|p| p.join()).and_then(|p| p.Title()).map(|t| t.to_string()).unwrap_or_default(),
+            title: text(said.as_ref().map_err(|e| e.clone()).and_then(|p| p.Title())),
+            artist: text(said.as_ref().map_err(|e| e.clone()).and_then(|p| p.Artist())),
             playing,
             can_play_pause: c.IsPlayPauseToggleEnabled()? || if playing { c.IsPauseEnabled()? } else { c.IsPlayEnabled()? },
             can_prev: c.IsPreviousEnabled()?,

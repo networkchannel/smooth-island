@@ -338,4 +338,5 @@ How to dress the windows of other programs was learnt from [Mica For Everyone](h
 Copyright of Smooth: fursonek and the contributors of Smooth. Changes for smooth-island were made in December 2026; the history of this repository shows each of them. Sparkle theme palettes, gradients and topographic contour aesthetics are ported from the [Sparkle](https://github.com/lowserzeditexe-lab/Sparkle) project.
 
 Smooth and smooth-island are independent projects, not affiliated with or endorsed by Microsoft or Apple. Windows is a trademark of Microsoft,
-Dynamic Island one of Apple. The logos of Claude and OpenAI belong to their owners.
+Dynamic Island one of Apple. The logos of Claude and OpenAI, and those of the services that play in a browser, belong to
+their owners; most of the latter are drawn from [Simple Icons](https://simpleicons.org) (CC0).

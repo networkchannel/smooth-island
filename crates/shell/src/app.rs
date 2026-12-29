@@ -24,6 +24,7 @@ use smooth_core::{rect, Rect};
 use smooth_motion::{Motion, Speed, Style};
 use smooth_platform as os;
 use smooth_platform::{audio, behind, frames, keys, media, net, notify, power, taskbar, tray, util, wins};
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -61,6 +62,8 @@ pub enum Tick {
     Look,
     /// Has the pointer moved since a player was left alone with its video?
     Watch,
+    /// The moving wallpaper has been out of sight for a while.
+    Wall,
     Cover,
     Tip,
     /// The pointer left a preview.
@@ -240,6 +243,8 @@ pub struct App {
     pub revealed: Option<isize>,
     /// When the cursor started resting on the hidden screen edge.
     edge_since: Option<(isize, Instant)>,
+    /// Where the pointer was at the last look at the edges: resting far away needs no haste.
+    edge_at: Option<(i32, i32)>,
     pub game: bool,
     visible: bool,
     /// How often the computer was measured since the numbers came into view.
@@ -288,7 +293,10 @@ pub struct App {
     pins_were: Vec<String>,
     live_wall: Option<crate::live_wall::LiveWall>,
     /// The wallpaper as large as the desktop, while it moves.
-    whole: Option<Rc<smooth_platform::image::Pixels>>,
+    /// The picture for it, until it has it.
+    whole: Option<jobs::Whole>,
+    /// That picture is on its way.
+    whole_asked: Cell<bool>,
     quit: bool,
 }
 
@@ -381,6 +389,7 @@ impl App {
             reached: vec![],
             revealed: None,
             edge_since: None,
+            edge_at: None,
             game: false,
             visible: true,
             looks: 0,
@@ -410,6 +419,7 @@ impl App {
             pins_were: vec![],
             live_wall: None,
             whole: None,
+            whole_asked: Cell::new(false),
             quit: false,
         };
         a.tidy();
@@ -611,22 +621,19 @@ impl App {
         // The second hand: a running timer, or a song that is being looked at.
         let home = self.panel() == Some(&What::Home);
         let playing = self.st.track.as_ref().is_some_and(|t| t.playing);
-        let progress = playing
-            && self.visible
-            && !self.game
-            && self.st.cfg.bar.dynamic_island
-            && self.st.track.as_ref().is_some_and(|t| t.duration > 0.0)
-            && self.st.pill() == Pill::Media
-            && self.screens.iter().any(|s| s.side.shows(Island::Pill) && self.st.island_visual(s.m.id) == IslandMode::Full);
         let running = self.st.timer.as_ref().filter(|t| t.paused.is_none()).map(|t| t.left());
+        // The end of a timer is due even when nothing is visible.
         if let Some(left) = running {
             let ms = left.subsec_millis() as u64 + 2;
             self.after(Tick::Second, if ms > 990 || left.is_zero() { 1 } else { ms });
         } else if self.st.cfg.general.clock_seconds && self.visible {
             let ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_millis()) as u64;
             self.after(Tick::Second, 1000 - ms + 15);
-        } else if (home && playing) || progress {
+        } else if home && playing {
             self.after(Tick::Second, 1000);
+        }
+        if let Some(ms) = self.pill_next() {
+            self.after(Tick::Second, ms);
         }
         self.banners();
         // When does what the pill shows run out?
@@ -651,6 +658,27 @@ impl App {
                 }
             }
         }
+    }
+
+    /// Milliseconds until the pill moves on by itself, over the screens where it can be seen. None: not at all.
+    fn pill_next(&self) -> Option<u64> {
+        if !self.visible || self.game || !self.st.cfg.bar.dynamic_island {
+            return None;
+        }
+        let mut next: Option<u64> = None;
+        for s in &self.screens {
+            if !s.side.shows(Island::Pill) || self.covered.contains(&s.m.id) {
+                continue;
+            }
+            let mode = self.st.island_visual(s.m.id);
+            let Some(beat) = crate::views::island::beat(&self.st, mode) else { continue };
+            let ms = match self.st.track.as_ref() {
+                Some(t) if mode == IslandMode::Full && t.playing && self.st.pill() == Pill::Media => next_second_ms(t.position + t.at.elapsed().as_secs_f64()),
+                _ => beat.as_millis() as u64,
+            };
+            next = Some(next.map_or(ms, |n| n.min(ms)));
+        }
+        next
     }
 
     fn tick(&mut self, t: Tick) {
@@ -689,13 +717,26 @@ impl App {
             }
             Tick::Pill => {
                 let now = Instant::now();
-                let on_pill = self.st.toast.as_ref().is_some_and(|t| t.until <= now) && self.on_pill();
-                if self.st.toast.as_ref().is_some_and(|t| t.until <= now) {
-                    // Nothing goes away while somebody is on it.
-                    match &mut self.st.toast {
-                        Some(t) if on_pill => t.until = now + Duration::from_millis(1200),
-                        _ => self.st.next_toast(),
+                // What the pointer rests on, or has just left, does not end under it.
+                let held = matches!(self.grab, crate::input::Grab::Slide(..)) && self.st.pointed.is_some();
+                self.st.hold_transients(now, held);
+                if !self.st.cfg.bar.dynamic_island && self.on_pill() {
+                    if let Some(t) = self.st.toast.as_mut().filter(|t| t.until <= now) {
+                        t.until = now + crate::state::HOLD;
                     }
+                }
+                // A time-is-up message starts its time once it is on the pill, not while a level is in front.
+                let (seen, shown) = (self.pill_seen(), self.st.pill() == Pill::Toast);
+                if let Some(t) = self.st.toast.as_mut().filter(|t| t.unseen) {
+                    if seen && shown {
+                        (t.unseen, t.until) = (false, now + t.time);
+                    } else {
+                        // With the display off or during a game that can take hours: no need to look often.
+                        t.until = now + if seen { crate::state::HOLD } else { Duration::from_secs(15) };
+                    }
+                }
+                if self.st.toast.as_ref().is_some_and(|t| t.until <= now) {
+                    self.st.next_toast();
                 }
                 if self.st.code.as_ref().is_some_and(|c| c.until <= now) {
                     self.st.code = None;
@@ -726,9 +767,13 @@ impl App {
             }
             Tick::Haul => self.haul(),
             Tick::Look => {
+                // Nothing is seen with the display off: it is looked at again when it comes back.
+                if !self.visible {
+                    return;
+                }
                 self.look_around();
                 // Pages change and scroll without a word.
-                let watched = self.behind.values().any(|b| b.as_ref().is_none_or(|s| !s.clear()));
+                let watched = self.behind.iter().any(|(id, b)| !self.covered.contains(id) && b.as_ref().is_none_or(|s| !s.clear()));
                 self.after(Tick::Look, if watched { 1000 } else { 2000 });
             }
             Tick::Watch => {
@@ -763,6 +808,7 @@ impl App {
                 if !self.watch_edges() {
                     self.cancel(Tick::Edge);
                     self.edge_since = None;
+                    self.release_pointed();
                     return;
                 }
                 // Close to the island every moment counts.
@@ -771,7 +817,18 @@ impl App {
                     let (x, y) = s.point(px - s.m.x, py - s.m.y);
                     (0.0..110.0).contains(&y) && (x - s.m.w as f32 / s.scale / 2.0).abs() < 320.0
                 });
-                self.after(Tick::Edge, if close { 30 } else { 90 });
+                // Resting far from the island, with nothing waiting at an edge: a slower look is enough.
+                let still = self.edge_at == Some((px, py));
+                self.edge_at = Some((px, py));
+                let idle = !close && still && self.edge_since.is_none();
+                let next = if close {
+                    30
+                } else if idle {
+                    120
+                } else {
+                    90
+                };
+                self.after(Tick::Edge, next);
                 use windows::Win32::UI::Input::KeyboardAndMouse::{VK_LBUTTON, VK_RBUTTON};
                 let pressed = util::down(VK_LBUTTON) || util::down(VK_RBUTTON);
                 self.peek_islands(pressed);
@@ -901,9 +958,22 @@ impl App {
             Tick::Save => self.save(),
             Tick::Restyle => self.restyle(),
             Tick::Display => self.rebuild(),
+            Tick::Wall => {
+                if !self.visible || self.unseen {
+                    // The card and its driver are worth more to whatever covers the desktop. It is made
+                    // again when the desktop shows, and sets in from the still picture that is there then.
+                    self.live_wall = None;
+                    self.later(Tick::Trim, 0);
+                }
+            }
             Tick::Trim => {
                 if self.shown.panel.is_none() {
                     self.thin_out();
+                    // Pictures only panels show come again with them.
+                    let mut icons = self.st.icons.borrow_mut();
+                    icons.retain(|k, _| !k.starts_with("wall:") && !k.starts_with("preview:"));
+                    icons.values().flatten().for_each(|b| b.forget());
+                    drop(icons);
                     self.gfx.trim();
                     util::give_back();
                 }
@@ -977,8 +1047,13 @@ impl App {
             }
             Ev::Display => self.after(Tick::Display, 400),
             Ev::Light(v) => {
-                self.st.light = v;
-                if !matches!(&self.grab, crate::input::Grab::Slide(Slide::Brightness(_), ..)) {
+                // The screen that was as bright as this one is the one that changed; the others are asked.
+                let was = std::mem::replace(&mut self.st.light, v);
+                let held = matches!(&self.grab, crate::input::Grab::Slide(Slide::Brightness(_), ..));
+                if let Some(s) = self.st.screens.iter_mut().find(|s| !held && (s.level - was).abs() < 0.02) {
+                    s.level = v;
+                }
+                if !held {
                     let _ = self.to.light.send(power::Cmd::Refresh);
                 }
                 if let Some(what) = self.bubble.1.changed(Level::Brightness, Instant::now()) {
@@ -1001,12 +1076,12 @@ impl App {
                 for s in &mut self.screens {
                     s.set_sparkle_paused(!on);
                 }
-                if let Some(lw) = &mut self.live_wall {
-                    lw.set_paused(!on || self.unseen);
-                }
+                self.pace_live_wall();
                 self.dirty |= topic::CLOCK;
                 if on {
                     self.after(Tick::Display, 1500);
+                    // Suspended while off (see Tick::Look): look again now.
+                    self.after(Tick::Look, 0);
                 }
             }
             Ev::Power => {
@@ -1156,6 +1231,7 @@ impl App {
             Msg::Key(k) => self.key(k),
             Msg::Players(players) => {
                 st.players = players;
+                st.find_services();
                 self.dirty |= topic::PLAYERS | topic::MEDIA;
             }
             Msg::Discord(u) => {
@@ -1200,6 +1276,7 @@ impl App {
                     st.track_until = Some(Instant::now() + Duration::from_millis(2800));
                 }
                 st.track = t;
+                st.find_services();
                 self.dirty |= topic::MEDIA;
             }
             Msg::Levels(v) => {
@@ -1439,10 +1516,8 @@ impl App {
                 }
             }
             Msg::Wallpaper(small, accent, blurred, whole) => {
-                // The same picture again must not start the movement anew.
-                if whole.is_none() || self.whole.as_deref() != whole.as_ref() {
-                    self.whole = whole.map(Rc::new);
-                }
+                self.whole = whole;
+                self.whole_asked.set(false);
                 st.wallpaper = Some(Bitmap::new(small.w, small.h, small.bgra));
                 self.walls = blurred.into_iter().map(|(id, p)| (id, Bitmap::new(p.w, p.h, p.bgra))).collect();
                 let accent = accent.unwrap_or(smooth_core::color::rgb(0x7aa2f7));
@@ -1453,6 +1528,7 @@ impl App {
                     self.restyle();
                 }
                 self.sync_live_wall();
+                self.later(Tick::Trim, 3000);
                 self.dirty |= topic::WALL;
             }
             Msg::Wallpapers(v) => {
@@ -1529,23 +1605,50 @@ impl App {
         self.st.cfg.look.animated_wallpaper && !self.run.hands_off
     }
     fn sync_live_wall(&mut self) {
-        let Some(picture) = self.whole.clone().filter(|_| self.moving()) else {
-            self.live_wall = None;
+        if !self.moving() {
+            (self.live_wall, self.whole) = (None, None);
             return;
-        };
-        if !self.live_wall.as_ref().is_some_and(|l| l.is(&picture)) {
+        }
+        if self.live_wall.as_ref().is_some_and(|l| !l.stands()) {
+            self.live_wall = None;
+        }
+        // The same picture again must not start the movement anew.
+        let new = self.whole.take().filter(|w| !self.live_wall.as_ref().is_some_and(|l| l.is(w)));
+        if !self.visible || self.unseen {
+            // Another picture is for when somebody sees it.
+            if new.is_some() {
+                self.live_wall = None;
+            }
+        } else if let Some(picture) = new {
             self.live_wall = None;
             let front = wins::foreground();
             self.live_wall = crate::live_wall::LiveWall::new(&self.gfx, &picture);
+            // Without the desktop of Explorer it does not work out: it is tried again.
+            if self.live_wall.is_none() {
+                self.whole = Some(picture);
+            }
             // A new wallpaper is no reason to take the keyboard from an open panel.
             if self.shown.panel.is_some() && !self.soft && self.screens.iter().any(|s| s.input == front) && wins::foreground() != front {
                 win::focus(front);
             }
         }
-        if let Some(l) = &mut self.live_wall {
-            l.set_paused(!self.visible || self.unseen);
+        if self.live_wall.is_none() && self.whole.is_none() && self.visible && !self.unseen && !self.whole_asked.get() {
+            self.wallpaper();
         }
+        self.pace_live_wall();
         self.desktop_clock();
+    }
+    /// It rests while nobody sees it, and goes when that lasts.
+    fn pace_live_wall(&mut self) {
+        let rests = !self.visible || self.unseen;
+        if let Some(l) = &mut self.live_wall {
+            l.set_paused(rests);
+            if rests {
+                self.after(Tick::Wall, 60_000);
+            } else {
+                self.cancel(Tick::Wall);
+            }
+        }
     }
     fn desktop_clock(&mut self) {
         let Some(l) = &mut self.live_wall else { return };
@@ -1560,6 +1663,7 @@ impl App {
         l.clock(&self.gfx, face);
     }
     pub fn wallpaper(&self) {
+        self.whole_asked.set(self.moving());
         let v = if self.wallpaper_glass() { self.screens.iter().map(|s| (s.m.id, s.m.x, s.m.y, s.m.w, s.m.h)).collect() } else { vec![] };
         let main = self.screens.first().map_or((0, 0), |s| (s.m.x + s.m.w / 2, s.m.y + s.m.h / 2));
         // Liquid glass shows shapes, or nobody would see it bend them.
@@ -1635,6 +1739,7 @@ impl App {
         (self.shown, self.hover, self.pointer, self.focus, self.switch_cursor) = (Shown::default(), None, None, None, None);
         self.st.switch_hover = None;
         self.st.islands.clear();
+        self.behind.clear();
         self.grab = crate::input::Grab::None;
         self.gfx.recover();
         if self.build().is_ok() {
@@ -1676,13 +1781,17 @@ impl App {
             self.st.waiting.clear();
         }
     }
-    /// Whether the pointer is on the pill.
+    /// Whether the pointer is on the pill of the bar.
     fn on_pill(&self) -> bool {
         let (px, py) = self.pointer();
         self.screens.iter().filter(|s| s.side.shows(Island::Pill)).any(|s| {
             let (x, y) = s.point(px - s.m.x, py - s.m.y);
             s.island(Island::Pill).is_some_and(|r| r.contains(x, y))
         })
+    }
+    /// Whether somebody can see the pill on any screen.
+    fn pill_seen(&self) -> bool {
+        self.visible && !self.game && self.screens.iter().any(|s| s.side.shows(Island::Pill) && !self.covered.contains(&s.m.id))
     }
     fn take_keys(&self) {
         let g = &self.st.cfg.general;
@@ -1840,6 +1949,9 @@ impl App {
         }
         st.attention.retain(|h| owner.contains_key(h));
         (st.wins, st.owner, st.tasks) = (list, owner, tasks);
+        if st.find_services() {
+            self.dirty |= topic::MEDIA;
+        }
         self.dress();
         if let Some(id) = self.panel().and_then(|w| match w {
             What::Windows(id) => Some(id.clone()),
@@ -1952,8 +2064,11 @@ impl App {
         self.unseen =
             !self.screens.is_empty() && self.screens.iter().all(|s| self.covered.contains(&s.m.id) || self.st.wins.iter().any(|w| !w.minimized && w.monitor == s.m.id && wins::zoomed(w.hwnd)));
         self.adapt_islands();
-        if let Some(lw) = &mut self.live_wall {
-            lw.set_paused(!self.visible || self.unseen);
+        // One that did not work out still has its picture, and is not tried at every look.
+        if self.live_wall.is_none() && self.whole.is_none() && !self.unseen && self.visible && self.moving() {
+            self.sync_live_wall();
+        } else {
+            self.pace_live_wall();
         }
         self.aside();
         if !self.game && (self.revealed.is_some() || self.shown.panel.is_some() || self.shown.menu.is_some()) {
@@ -2014,11 +2129,8 @@ impl App {
         let mut ask: crate::jobs::Peeks = vec![];
         for s in &self.screens {
             let id = s.m.id;
+            // Keep the context and the last answer: without them the island came back inflated.
             if self.covered.contains(&id) {
-                self.behind.remove(&id);
-                if self.st.islands.remove(&id).is_some() {
-                    self.dirty |= topic::PILL;
-                }
                 continue;
             }
             let zone = Self::behind_zone(s);
@@ -2105,12 +2217,8 @@ impl App {
     }
 
     fn watch_edges(&self) -> bool {
-        self.visible
-            && !self.game
-            && self.screens.iter().any(|s| {
-                let adaptive = self.st.islands.get(&s.m.id).is_some_and(|i| i.mode != IslandMode::Full);
-                !self.covered.contains(&s.m.id) && (s.side != Side::Here || adaptive)
-            })
+        // The island is watched even where it sits in the bar, to know what the pointer rests on.
+        self.visible && !self.game && self.screens.iter().any(|s| !self.covered.contains(&s.m.id) && (s.side != Side::Here || self.st.cfg.bar.dynamic_island))
     }
 
     /// Share the hidden bar's pointer sampling. A tucked pill has no input window
@@ -2118,25 +2226,54 @@ impl App {
     fn peek_islands(&mut self, pressed: bool) {
         let now = Instant::now();
         let (px, py) = self.pointer();
+        let sliding = matches!(self.grab, crate::input::Grab::Slide(..));
         let free = !pressed && matches!(self.grab, crate::input::Grab::None) && self.shown.panel.is_none() && self.shown.menu.is_none();
+        // A press or slide that began on the island keeps it, wherever the pointer goes.
+        let held = if pressed || sliding { self.st.pointed } else { None };
+        let (mut pointed, mut moved) = (None, false);
         for s in &self.screens {
             let id = s.m.id;
-            let Some(context) = self.st.islands.get(&id) else { continue };
-            if context.mode == IslandMode::Full {
-                continue;
+            let shows = self.st.cfg.bar.dynamic_island && s.side.shows(Island::Pill) && !self.covered.contains(&id) && !self.game;
+            let rect = s.island(Island::Pill).filter(|_| shows);
+            let (x, y) = s.point(px - s.m.x, py - s.m.y);
+            // The strip between the island and the edge of the screen counts too; a tucked one that is shut does not.
+            let over = rect.is_some_and(|r| x >= r.x && x < r.right() && y < r.bottom() && y >= if r.y < 20.0 { 0.0 } else { r.y });
+            let shut = self.st.island_visual(id) == IslandMode::Tucked && !self.st.islands.get(&id).is_some_and(|c| c.peek);
+            if (held == Some(id) && shows || free && over && !shut) && pointed.is_none() {
+                pointed = Some(id);
             }
-            let at = if free && s.side.shows(Island::Pill) && (context.peek || self.st.island_visual(id) != IslandMode::Full) {
-                let (x, y) = s.point(px - s.m.x, py - s.m.y);
-                s.island(Island::Pill).filter(|r| context.contains(*r, x, y)).map(|_| (x, y))
-            } else if pressed && context.peek {
+            let Some(context) = self.st.islands.get(&id) else { continue };
+            if context.mode == IslandMode::Full || pressed && context.peek {
                 // Keep controls under the cursor during a press.
                 continue;
-            } else {
-                None
-            };
+            }
+            let at = if free { rect.filter(|r| context.contains(*r, x, y)).map(|_| (x, y)) } else { None };
             if self.st.islands.get_mut(&id).is_some_and(|i| i.point(at, now)) {
                 self.dirty |= topic::PILL;
+                moved = true;
             }
+        }
+        if pointed != self.st.pointed {
+            match pointed {
+                Some(_) => {
+                    if self.st.pointed.is_none() {
+                        self.st.pointed_since = Some(now);
+                    }
+                    self.st.pointed_left = None;
+                }
+                None => {
+                    self.st.pointed_since = None;
+                    self.st.pointed_left = Some(now);
+                }
+            }
+            self.st.pointed = pointed;
+            self.dirty |= topic::PILL;
+            moved = true;
+        }
+        self.st.note_pill(now);
+        if moved {
+            // A mode that waited for the pointer to go takes effect now.
+            self.settle_islands();
         }
     }
 
@@ -2182,6 +2319,20 @@ impl App {
         } else {
             self.cancel(Tick::Edge);
             self.edge_since = None;
+            self.release_pointed();
+        }
+    }
+    /// Nobody samples the pointer now, so nothing may stay held on the island.
+    fn release_pointed(&mut self) {
+        self.st.pill_seen = None;
+        for i in self.st.islands.values_mut().filter(|i| i.peek) {
+            i.close();
+            self.dirty |= topic::PILL;
+        }
+        if self.st.pointed.take().is_some() {
+            self.st.pointed_since = None;
+            self.st.pointed_left = Some(Instant::now());
+            self.dirty |= topic::PILL;
         }
     }
     /// Has the pill something to say that is worth coming out for? Over a video only the volume and the brightness are.
@@ -2845,6 +2996,11 @@ impl App {
         }
         let len = smooth_core::i18n::exact(t.total);
         self.say(if t.focus { tr("Focus is over") } else { tr("Time is up") }, &len);
+        // Behind something else, or with nobody there, it waits until it has been on the pill for its whole time.
+        let unseen = !(self.pill_seen() && self.st.pill() == Pill::Toast);
+        if let Some(toast) = self.st.toast.as_mut() {
+            toast.unseen = unseen;
+        }
         self.dirty |= topic::TIMER;
     }
 
@@ -3025,6 +3181,11 @@ fn still(a: (i32, i32), b: (i32, i32)) -> bool {
     (a.0 - b.0).abs() <= 4 && (a.1 - b.1).abs() <= 4
 }
 
+/// Milliseconds from a song's position to its next whole second, a little late so that it is there.
+fn next_second_ms(position: f64) -> u64 {
+    ((1.0 - position.fract()) * 1000.0) as u64 + 15
+}
+
 /// Whether Smooth should step aside for a game.
 /// While already stepped aside, keep hands off as long as a native Windows shell overlay (Start
 /// menu, Search, Task View) holds foreground focus so a second `Win` press closes the native menu
@@ -3110,6 +3271,13 @@ mod tests {
     }
     fn bat(percent: u8, charging: bool, plugged: bool, saver: bool, minutes: Option<u32>) -> power::Battery {
         power::Battery { percent, charging, plugged, saver, minutes }
+    }
+
+    #[test]
+    fn song_digits_move_on_at_the_whole_second() {
+        assert_eq!(next_second_ms(3.25), 765);
+        assert!((15..=20).contains(&next_second_ms(3.999)));
+        assert_eq!(next_second_ms(0.0), 1015);
     }
 
     #[test]

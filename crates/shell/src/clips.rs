@@ -3,7 +3,6 @@
 use crate::app::{file, App, Tick};
 use crate::icons::BIG;
 use crate::jobs::Copied;
-use crate::overlay::Slot;
 use crate::state::*;
 use crate::surface::Place;
 use crate::take::{self, Load};
@@ -352,7 +351,9 @@ impl App {
     pub fn shot_expires(&mut self) {
         let now = Instant::now();
         let Some(s) = self.st.shot.filter(|s| s.until <= now) else { return };
-        let looking = self.panel() == Some(&What::Shot) || self.taking.is_some() || matches!(self.hover, Some((_, Slot::Bar(Island::Pill), _)));
+        // A pointer on the Dynamic Island holds it already, through the rule for all it shows.
+        let on_pill = !self.st.cfg.bar.dynamic_island && matches!(self.hover, Some((_, crate::overlay::Slot::Bar(Island::Pill), _)));
+        let looking = self.panel() == Some(&What::Shot) || self.taking.is_some() || on_pill;
         if looking {
             self.st.shot = Some(Shot { until: now + LINGER, ..s });
         } else {

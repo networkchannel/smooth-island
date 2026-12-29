@@ -45,7 +45,7 @@ fn agenda_height(st: &State) -> f32 {
 fn others_height(st: &State) -> f32 {
     match st.others().len() {
         0 => 0.0,
-        n => n as f32 * super::bar::PLAYER_H + 8.0,
+        n => n as f32 * super::island::PLAYER_H + 8.0,
     }
 }
 /// How high it would like to be.
@@ -196,20 +196,22 @@ fn player_target(st: &State, source: &str) -> Option<Act> {
 fn media(ui: &mut Ui, r: Rect) {
     let (st, c) = (ui.st, ui.c);
     let Some(t) = &st.track else { return };
-    let tint = music_color(st);
+    // The colour of a logo is made for black.
+    let tint = if st.logo().is_some() && !c.dark { c.accent } else { music_color(st) };
     let open = player_target(st, &t.app);
     ui.p.fill_gradient(r, CARD, &[(0.0, tint.alpha(0.38)), (0.6, tint.alpha(0.14)), (1.0, tint.alpha(0.08))], true);
     ui.rim(r, CARD, 1.0);
     let mut whole = r;
     let r = whole.cut_top(116.0);
-    super::bar::players(ui, whole.inset(10.0, 0.0));
+    super::island::players(ui, whole.inset(10.0, 0.0));
     let mut a = r.inset(12.0, 12.0);
     let cover = a.cut_left(92.0);
     match &st.cover {
+        _ if st.logo().is_some() => super::brand::tile(ui, st.logo().unwrap(), cover, 13.0),
         Some(k) => ui.p.image(&k.1, cover, 13.0, 1.0),
         None => {
             ui.p.fill(cover, 13.0, c.track);
-            ui.picture(&IconRef::App(t.app.clone()), cover.center(44.0, 44.0));
+            super::brand::player(ui, &t.app, st.service(), cover.center(44.0, 44.0));
         }
     }
     if let Some(act) = &open {
@@ -222,11 +224,12 @@ fn media(ui: &mut Ui, r: Rect) {
         let b = top.cut_right(30.0);
         ui.icon_button(rect(b.x, b.y, 28.0, 28.0), g::CAST, tr("Another player"), Act::Media(smooth_platform::media::Cmd::Other));
     }
-    let artist = if t.artist.is_empty() { tr("Unknown artist") } else { &t.artist };
-    ui.text(&t.title, rect(top.x, top.y, top.w, 21.0), 14.5, 600, c.text);
+    let (name, sub) = st.playing();
+    let artist = if sub.is_empty() && st.logo().is_none() { tr("Unknown artist") } else { &sub };
+    ui.text(&name, rect(top.x, top.y, top.w, 21.0), 14.5, 600, c.text);
     ui.text(artist, rect(top.x, top.y + 20.0, top.w, 18.0), 12.5, 400, c.dim);
     if let Some(act) = open {
-        let tw = ui.p.measure(&t.title, 14.5, 600).max(ui.p.measure(artist, 12.5, 400));
+        let tw = ui.p.measure(&name, 14.5, 600).max(ui.p.measure(artist, 12.5, 400));
         let hit = rect(top.x - 4.0, top.y, (tw + 8.0).min(top.w + 4.0), top.h);
         let s = ui.spot(hit, tr("Open"), 8.0, act);
         s.detail = t.title.clone();

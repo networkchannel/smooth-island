@@ -1,6 +1,6 @@
 //! A picture that moves like silk under water. A thread of its own draws it with a small shader and
 //! rests while nobody can see it; the interface only gets a surface to put somewhere.
-use crate::gfx::Gfx;
+use crate::gfx::{card, Gfx};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 use windows::core::*;
@@ -137,9 +137,10 @@ fn bytes(b: &ID3DBlob) -> &[u8] {
 impl Scene {
     fn new(bgra: &[u8], (pw, ph): (u32, u32), at: (i32, i32, i32, i32)) -> Result<Scene> {
         unsafe {
-            let (mut dev, mut ctx) = (None, None);
-            D3D11CreateDevice(None, D3D_DRIVER_TYPE_HARDWARE, HMODULE::default(), D3D11_CREATE_DEVICE_BGRA_SUPPORT, None, D3D11_SDK_VERSION, Some(&mut dev), None, Some(&mut ctx))?;
-            let (dev, ctx) = (dev.ok_or(Error::from(E_FAIL))?, ctx.ok_or(Error::from(E_FAIL))?);
+            // One picture with a small shader is little work for any card, and the fast one of a laptop
+            // takes three times the memory for it.
+            let dev = card()?;
+            let ctx = dev.GetImmediateContext()?;
             let one = DXGI_SAMPLE_DESC { Count: 1, Quality: 0 };
             let d = D3D11_TEXTURE2D_DESC {
                 Width: pw,

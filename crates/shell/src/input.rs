@@ -364,6 +364,10 @@ impl App {
             return;
         }
         let Some((slot, place)) = hit else { return };
+        // Content that just landed under the pointer is not what this press meant.
+        if button == Button::Left && slot == Slot::Bar(Island::Pill) && self.is_island(n, slot) && self.st.pill_settling(Instant::now()) {
+            return;
+        }
         let Some((spot, r)) = place.and_then(|p| self.screens[n].spot(slot, p)).map(|(s, r)| (s.clone(), r)) else {
             // On an empty part of the bar the right button still means the bar's menu.
             if self.is_island(n, slot) && button == Button::Right {
@@ -538,6 +542,7 @@ impl App {
                 }
                 (self.st.sound.volume, self.st.sound.muted) = (v, false);
                 let _ = self.to.audio.send(audio::Cmd::Volume(v));
+                self.level_held(Level::Volume);
                 self.dirty |= topic::SOUND;
             }
             Slide::App(exe) => {
@@ -553,6 +558,7 @@ impl App {
                     x.level = v;
                 }
                 let _ = self.to.light.send(smooth_platform::power::Cmd::Set(*m, v));
+                self.level_held(Level::Brightness);
                 self.dirty |= topic::SOUND;
             }
             Slide::Seek => {
@@ -564,6 +570,12 @@ impl App {
             Slide::Tint => self.set(|c| c.look.tint = 0.3 + 0.65 * v),
             Slide::SparkleDuration => self.set(|c| c.look.sparkle_duration = (0.5 + (v * 11.0).round() * 0.5).clamp(0.5, 6.0)),
             Slide::IconSize => self.set(|c| c.bar.icon_size = (Bar::ICON_SIZE_MIN + (Bar::ICON_SIZE_MAX - Bar::ICON_SIZE_MIN) * v).round()),
+        }
+    }
+    /// A level that is set in the island stays for as long as it moves. The sliders of a panel say it themselves.
+    fn level_held(&mut self, what: Level) {
+        if self.st.pointed.is_some() || self.st.level.is_some_and(|l| l.0 == what && l.1 > Instant::now()) {
+            self.level_shown(what);
         }
     }
     fn slide_end(&mut self, s: &Slide) {
@@ -667,7 +679,7 @@ impl App {
         self.level_shown(Level::Volume);
     }
     pub fn level_shown(&mut self, what: Level) {
-        self.st.level = Some((what, Instant::now() + Duration::from_millis(1500)));
+        self.st.show_level(what, Duration::from_millis(1500));
         self.dirty |= topic::SOUND | topic::PILL;
     }
 

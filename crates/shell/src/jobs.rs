@@ -70,11 +70,26 @@ pub enum Msg {
     Agents(Option<Vec<Agent>>),
     /// A small picture of the desktop, its colour, and blurred ones for glass, by screen.
     /// Small, its accent, blurred for each screen, and as large as the desktop if that was wanted.
-    Wallpaper(Pixels, Option<Color>, Vec<(isize, Pixels)>, Option<Pixels>),
+    Wallpaper(Pixels, Option<Color>, Vec<(isize, Pixels)>, Option<Whole>),
     Wallpapers(Vec<String>),
     ChosenIcon(String, String),
     /// Colour under the pointer while picking; `true` when it was clicked.
     Picked(Option<(Color, i32, i32, bool)>),
+}
+
+/// The wallpaper as large as the desktop, and what tells it from another one: the picture itself is only
+/// kept until it is on the graphics card.
+pub struct Whole {
+    pub id: u64,
+    pub picture: Pixels,
+}
+impl Whole {
+    fn new(picture: Pixels) -> Whole {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::hash::DefaultHasher::new();
+        (picture.w, picture.h, &picture.bgra).hash(&mut h);
+        Whole { id: h.finish(), picture }
+    }
 }
 
 /// A way back to the interface's thread, which it wakes up.
@@ -752,7 +767,7 @@ pub fn wallpaper(link: &Link, main: (i32, i32), screens: Vec<(isize, i32, i32, i
                 (id, p)
             })
             .collect();
-        let whole = whole.map(|(w, h)| os::wallpaper::pixels(&os::wallpaper::current(main.0, main.1), w, h));
+        let whole = whole.map(|(w, h)| Whole::new(os::wallpaper::pixels(&os::wallpaper::current(main.0, main.1), w, h)));
         link.send(Msg::Wallpaper(small, accent, blurred, whole));
     });
 }

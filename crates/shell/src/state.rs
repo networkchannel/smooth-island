@@ -9,6 +9,7 @@ use smooth_core::edit::TextBox;
 use smooth_core::feeds::{Town, Weather};
 use smooth_core::ics::Event;
 use smooth_core::release::{Release, Version};
+use smooth_core::service::Service;
 use smooth_core::stash::{Sort, Stash};
 use smooth_core::store::{OwnEvent, ScreenTime, Todo};
 use smooth_core::tasks::Task;
@@ -187,6 +188,8 @@ pub enum Act {
     Focus,
     TimerPause,
     TimerStop,
+    /// So many seconds more for the timer that runs.
+    TimerAdd(i64),
     Tab(Tab),
     /// Copy it and put it where the user was writing.
     Paste(u64),
@@ -306,12 +309,14 @@ pub struct Toast {
     pub also: Vec<u32>,
     /// Where a click leads.
     pub to: To,
+    /// Not on the pill yet: its time starts when it first shows, so a level in front cannot use it up.
+    pub unseen: bool,
 }
 impl Toast {
     /// While others wait, nobody gets more than this.
     const SHORT: Duration = Duration::from_millis(2800);
     pub fn new(note: os::notify::Note, time: Duration) -> Self {
-        Self { note, until: Instant::now() + time, time, also: vec![], to: To::Sender }
+        Self { note, until: Instant::now() + time, time, also: vec![], to: To::Sender, unseen: false }
     }
     fn same(&self, n: &os::notify::Note) -> bool {
         !n.aumid.is_empty() && self.note.aumid == n.aumid && self.note.title == n.title
@@ -421,10 +426,18 @@ pub struct IslandContext {
     pub peek: bool,
     dwell: Option<(f32, f32, Instant)>,
     left: Option<Instant>,
+    /// A mode that came while the pointer rests on it: taken once the pointer leaves.
+    wanted: Option<IslandMode>,
 }
 
 impl IslandContext {
     pub fn adapt(&mut self, next: IslandMode, now: Instant) -> Option<Instant> {
+        // Open under a pointer it keeps its shape, or the controls move away from it.
+        if self.peek {
+            self.wanted = (next != self.mode).then_some(next);
+            return None;
+        }
+        self.wanted = None;
         if next < self.mode {
             let until = self.relax.filter(|p| p.0 == next).map_or(now + Duration::from_millis(260), |p| p.1);
             if now < until {
@@ -437,6 +450,13 @@ impl IslandContext {
             *self = Self { mode: next, room: self.room, tone: self.tone, ..Default::default() };
         }
         None
+    }
+
+    /// Nobody looks where the pointer is any more: it closes, in the mode that waited for that.
+    pub fn close(&mut self) {
+        if self.peek {
+            *self = Self { mode: self.wanted.unwrap_or(self.mode), room: self.room, tone: self.tone, ..Default::default() };
+        }
     }
 
     /// In a tab strip only a deliberate stop at the very edge should expand
@@ -466,6 +486,9 @@ impl IslandContext {
             self.dwell = None;
             if self.peek && now.duration_since(*self.left.get_or_insert(now)) >= Duration::from_millis(180) {
                 self.peek = false;
+                if let Some(next) = self.wanted.take().filter(|m| *m != self.mode) {
+                    *self = Self { mode: next, room: self.room, tone: self.tone, ..Default::default() };
+                }
             }
         }
         before != self.peek
@@ -474,6 +497,28 @@ impl IslandContext {
 
 /// How long a paused player stays in the list of what plays.
 const HELD: Duration = Duration::from_secs(30);
+
+/// A transient the pointer is on, or has just left, stays this long after it.
+pub const HOLD: Duration = Duration::from_millis(1200);
+/// A pointer parked on the island for ever must not pin what it shows: resting this long, it lets go.
+pub const HOLD_CAP: Duration = Duration::from_secs(20);
+/// After the pill changes what it shows, a press this soon is not for the new content.
+pub const SETTLE: Duration = Duration::from_millis(180);
+
+/// When a transient due at `until` may end. `since` is when the pointer came to rest on the island,
+/// `left` when it went away, and `held` whether a slider is being dragged, which holds for as long as it lasts.
+pub fn hold_until(until: Instant, since: Option<Instant>, left: Option<Instant>, held: bool, now: Instant) -> Instant {
+    if held {
+        return until.max(now + HOLD);
+    }
+    if since.is_some_and(|s| now < s + HOLD_CAP) {
+        return until.max(now + HOLD);
+    }
+    match left {
+        Some(l) => until.max(l + HOLD),
+        None => until,
+    }
+}
 
 pub struct State {
     pub cfg: Config,
@@ -541,9 +586,21 @@ pub struct State {
     pub shot: Option<Shot>,
     /// The volume or the brightness has just changed, and until when the pill says so.
     pub level: Option<(Level, Instant)>,
+    /// It shows in the open song, where it was when it was changed, and not in a capsule of its own.
+    level_in: bool,
     /// The brightness of the laptop's own panel, 0–1.
     pub light: f32,
     pub islands: HashMap<isize, IslandContext>,
+    /// The services behind what plays, by player, title and artist. They are kept for as long as that plays:
+    /// the page may go out of sight behind another tab.
+    services: HashMap<(String, String, String), &'static Service>,
+    /// The screen on whose Dynamic Island the pointer is, or whose slider it holds.
+    pub pointed: Option<isize>,
+    /// When the pointer came to rest on the island, and when it left it.
+    pub pointed_since: Option<Instant>,
+    pub pointed_left: Option<Instant>,
+    /// What the pill shows, and since when it has shown that.
+    pub pill_seen: Option<(Pill, Instant)>,
     /// How long the Dynamic Island shows the song that has just begun.
     pub track_until: Option<Instant>,
     pub tray: Vec<os::tray::Icon>,
@@ -642,8 +699,14 @@ impl State {
             code: None,
             shot: None,
             level: None,
+            level_in: false,
             light: 0.0,
             islands: HashMap::new(),
+            services: HashMap::new(),
+            pointed: None,
+            pointed_since: None,
+            pointed_left: None,
+            pill_seen: None,
             track_until: None,
             tray: vec![],
             weather: None,
@@ -807,6 +870,51 @@ impl State {
         v.truncate(3);
         v
     }
+    /// Look which services play, after the players or the windows changed. Whether that made a difference.
+    pub fn find_services(&mut self) -> bool {
+        let own = self.track.iter().map(|t| (t.app.clone(), t.title.clone(), t.artist.clone()));
+        let all: Vec<_> = own.chain(self.players.iter().map(|p| (p.app.clone(), p.title.clone(), p.artist.clone()))).collect();
+        let windows: Vec<&str> = self.wins.iter().filter(|w| smooth_core::service::browser(w.exe.rsplit('\\').next().unwrap_or(""))).map(|w| w.title.as_str()).collect();
+        let now = all
+            .into_iter()
+            .filter_map(|k| {
+                let s = smooth_core::service::of(&k.0, &k.1, &k.2, windows.iter().copied()).or_else(|| self.services.get(&k).copied())?;
+                Some((k, s))
+            })
+            .collect();
+        let changed = self.services != now;
+        self.services = now;
+        changed
+    }
+    /// The service another player shows, if it is a browser.
+    pub fn service_of(&self, p: &os::media::Player) -> Option<&'static Service> {
+        self.services.get(&(p.app.clone(), p.title.clone(), p.artist.clone())).copied()
+    }
+    /// The service behind the track.
+    pub fn service(&self) -> Option<&'static Service> {
+        let t = self.track.as_ref()?;
+        self.services.get(&(t.app.clone(), t.title.clone(), t.artist.clone())).copied()
+    }
+    /// Its logo stands in for a cover: without an artist there is only the one of the browser.
+    pub fn logo(&self) -> Option<&'static Service> {
+        self.service().filter(|_| self.track.as_ref().is_some_and(|t| t.artist.trim().is_empty()))
+    }
+    /// What plays, and what to say about it.
+    pub fn playing(&self) -> (String, String) {
+        let Some(t) = &self.track else { return Default::default() };
+        let Some(s) = self.logo() else { return (t.title.clone(), t.artist.clone()) };
+        let work = s.strip(&t.title).filter(|w| !w.is_empty());
+        // A page that only names its service needs no second line: the ring tells how far it is.
+        (work.unwrap_or(s.name).into(), work.map_or(String::new(), |_| s.name.into()))
+    }
+    /// How many notifications the apps have left, by app.
+    pub fn unread_by_app(&self) -> HashMap<String, usize> {
+        let mut all = HashMap::new();
+        for n in self.notes.iter().filter(|_| self.cfg.home.notifications && self.cfg.bar.dynamic_island) {
+            *all.entry(self.sender(n)).or_default() += 1;
+        }
+        all
+    }
     /// What a player is called.
     pub fn player_name(&self, app: &str) -> String {
         let windows = self.wins.iter().filter_map(|w| Some((self.owner.get(&w.hwnd)?.as_str(), w.aumid.as_str(), w.exe.as_str())));
@@ -826,7 +934,7 @@ impl State {
         let now = Instant::now();
         let toast = self.toast.as_ref().map(|t| t.until).filter(|t| *t > now);
         let shot = self.shot.map(|s| s.until).filter(|t| *t > now);
-        if let Some((what, _)) = self.level.filter(|l| l.1 > now) {
+        if let Some((what, _)) = self.level.filter(|l| l.1 > now && !self.level_in) {
             Some(Pill::Level(what))
         } else if shot.is_some() && shot > toast {
             // Of these two whichever came last.
@@ -839,10 +947,76 @@ impl State {
             None
         }
     }
+    /// A level that is changed while the pointer is on the open song shows there, in place of the line of
+    /// the song: the island does not shrink away from under the wheel.
+    pub fn level_inside(&self) -> Option<Level> {
+        let now = Instant::now();
+        self.level.filter(|l| l.1 > now && self.level_in && self.song_open(now)).map(|l| l.0)
+    }
+    /// A level has changed. It stays where it shows already, so that nothing swaps under the pointer; one
+    /// that was in the song goes with it when the pointer leaves.
+    pub fn show_level(&mut self, what: Level, time: Duration) {
+        let now = Instant::now();
+        let alone = self.level.is_some_and(|l| l.1 > now) && !self.level_in;
+        self.level_in = !alone && self.song_open(now);
+        self.level = Some((what, now + time));
+    }
+    /// Whether the song is what the pointer is on, with nothing in front of it but perhaps a level.
+    fn song_open(&self, now: Instant) -> bool {
+        let over = |t: Option<Instant>| t.is_none_or(|t| t <= now);
+        let quiet = over(self.toast.as_ref().map(|t| t.until)) && over(self.shot.map(|s| s.until)) && over(self.code.as_ref().map(|c| c.until));
+        let song = self.track.as_ref().is_some_and(|t| t.duration > 0.0) && self.lasting_pill() == Pill::Media;
+        // Pointed at is not open yet: over tabs the island may be a sliver without its transients.
+        let open = self.pointed.is_some_and(|m| self.islands.get(&m).is_none_or(|c| c.peek || c.mode == IslandMode::Full));
+        self.cfg.bar.dynamic_island && open && quiet && song
+    }
+    /// Keeps what the pointer rests on, or has just left, from ending under it. Only what ended a moment ago
+    /// is brought back: an old level must not show again.
+    pub fn hold_transients(&mut self, now: Instant, held: bool) {
+        let (since, left) = (self.pointed_since, self.pointed_left);
+        let hold = |t: Instant| if t + HOLD > now { hold_until(t, since, left, held, now) } else { t };
+        // Over a song the level gives its line back soon, also to a pointer that stays.
+        let inside = !held && self.level_in;
+        if let Some((_, t)) = self.level.as_mut().filter(|_| !inside) {
+            *t = hold(*t);
+        }
+        if let Some(t) = self.toast.as_mut() {
+            t.until = hold(t.until);
+        }
+        if let Some(c) = self.code.as_mut() {
+            c.until = hold(c.until);
+        }
+        if let Some(s) = self.shot.as_mut() {
+            s.until = hold(s.until);
+        }
+        if let Some(t) = self.track_until.as_mut() {
+            *t = hold(*t);
+        }
+    }
+    /// Notes when the pill changed what it shows.
+    pub fn note_pill(&mut self, now: Instant) {
+        let pill = self.pill();
+        if self.pill_seen.as_ref().map(|s| &s.0) != Some(&pill) {
+            // The first look after a while tells nothing about when it changed.
+            let since = if self.pill_seen.is_some() { Some(now) } else { now.checked_sub(SETTLE) };
+            self.pill_seen = since.map(|t| (pill, t));
+        }
+    }
+    /// Whether the pill has only just changed what it shows. A press then is not for the new content,
+    /// but a press on what was there before the change is not affected, as nothing changed.
+    pub fn pill_settling(&self, now: Instant) -> bool {
+        self.pill_seen.as_ref().is_some_and(|(_, at)| now.duration_since(*at) < SETTLE)
+    }
+    /// How bright a screen is, and whether that can be changed there.
+    pub fn light_on(&self, monitor: isize) -> (f32, bool) {
+        self.screens.iter().find(|s| s.monitor == monitor).map_or((self.light, false), |s| (s.level, true))
+    }
     pub fn pill(&self) -> Pill {
-        if let Some(p) = self.transient_pill() {
-            p
-        } else if self.timer.is_some() {
+        self.transient_pill().unwrap_or_else(|| self.lasting_pill())
+    }
+    /// What it shows when nothing has just happened.
+    fn lasting_pill(&self) -> Pill {
+        if self.timer.is_some() {
             Pill::Timer
         } else if self.track.as_ref().is_some_and(|t| t.playing) {
             Pill::Media
@@ -1036,7 +1210,16 @@ mod tests {
     #[test]
     fn what_else_plays_is_listed_and_can_go_on() {
         let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None });
-        let player = |key, app: &str, title: &str, playing| os::media::Player { key, app: app.into(), title: title.into(), playing, can_play_pause: true, can_prev: false, can_next: false };
+        let player = |key, app: &str, title: &str, playing| os::media::Player {
+            key,
+            app: app.into(),
+            title: title.into(),
+            artist: String::new(),
+            playing,
+            can_play_pause: true,
+            can_prev: false,
+            can_next: false,
+        };
         st.players = vec![player(1, "Spotify.exe", "Song", true), player(2, "Browser", "Video", true), player(3, "Chat", "", true), player(4, "Radio", "Talk", false)];
         let keys = |st: &State| st.others().iter().map(|p| p.key).collect::<Vec<_>>();
         assert!(keys(&st).is_empty(), "there is no song to put them next to");
@@ -1154,5 +1337,118 @@ mod tests {
         st.now = d.at(23 * 60 + 30);
         st.own = vec![own("Birthday", d.add(1).at(0))];
         assert_eq!(st.next_event(), None);
+    }
+    fn song() -> os::media::Track {
+        os::media::Track {
+            app: "Player".into(),
+            title: "Song".into(),
+            artist: String::new(),
+            cover: None,
+            playing: true,
+            position: 0.0,
+            duration: 9.0,
+            at: Instant::now(),
+            can_next: true,
+            can_prev: true,
+            can_seek: true,
+            sources: 1,
+        }
+    }
+    #[test]
+    fn a_pointer_resting_on_a_transient_holds_it_and_lets_go_in_time() {
+        let at = Instant::now();
+        let ms = |n| at + Duration::from_millis(n);
+        // Resting on it, it lasts past its time.
+        assert_eq!(hold_until(ms(500), Some(at), None, false, ms(900)), ms(2100));
+        // Left at 900 ms, it stays 1.2 s more.
+        assert_eq!(hold_until(ms(1000), None, Some(ms(900)), false, ms(950)), ms(2100));
+        // Not pointed at, it ends when due.
+        assert_eq!(hold_until(ms(500), None, None, false, ms(900)), ms(500));
+        // A parked pointer lets go after the cap.
+        let parked = at + HOLD_CAP + Duration::from_millis(1);
+        assert_eq!(hold_until(ms(500), Some(at), None, false, parked), ms(500));
+        // A slider held past the cap still holds.
+        let dragged = at + HOLD_CAP + Duration::from_secs(5);
+        assert_eq!(hold_until(ms(500), Some(at), None, true, dragged), dragged + HOLD);
+    }
+    #[test]
+    fn hold_brings_back_only_what_ended_a_moment_ago() {
+        let mut st = state();
+        let now = Instant::now();
+        st.pointed_since = Some(now - Duration::from_secs(1));
+        st.level = Some((Level::Volume, now - Duration::from_millis(100)));
+        st.hold_transients(now, false);
+        assert!(st.level.is_some_and(|l| l.1 > now));
+        st.level = Some((Level::Volume, now - Duration::from_secs(5)));
+        st.hold_transients(now, false);
+        assert!(st.level.is_some_and(|l| l.1 < now));
+    }
+    #[test]
+    fn the_level_shows_inside_the_song_only_while_pointed_at() {
+        let mut st = state();
+        st.cfg.bar.dynamic_island = true;
+        st.track = Some(song());
+        let time = Duration::from_secs(2);
+        st.show_level(Level::Brightness, time);
+        assert_eq!((st.level_inside(), st.pill()), (None, Pill::Level(Level::Brightness)));
+        // A pointer that comes to a level of its own finds it there, also when it goes on changing.
+        st.pointed = Some(1);
+        st.show_level(Level::Brightness, time);
+        assert_eq!((st.level_inside(), st.pill()), (None, Pill::Level(Level::Brightness)));
+        // Over tabs it is not open just because the pointer is on it.
+        st.level = None;
+        st.islands.insert(1, IslandContext { mode: IslandMode::Tucked, ..Default::default() });
+        st.show_level(Level::Brightness, time);
+        assert_eq!(st.pill(), Pill::Level(Level::Brightness));
+        st.level = None;
+        st.islands.get_mut(&1).unwrap().peek = true;
+        st.show_level(Level::Brightness, time);
+        assert_eq!(st.pill(), Pill::Media);
+        assert_eq!(st.level_inside(), Some(Level::Brightness));
+        // It gives the line of the song back in its own time, unless the slider is held.
+        let now = Instant::now();
+        (st.pointed_since, st.level) = (Some(now), Some((Level::Brightness, now)));
+        st.hold_transients(now, false);
+        assert_eq!(st.level, Some((Level::Brightness, now)));
+        st.hold_transients(now, true);
+        assert_eq!(st.level_inside(), Some(Level::Brightness));
+        st.toast = Some(Toast::new(note(1, "Chat", "Ola", 1), Duration::from_secs(5)));
+        assert_eq!(st.level_inside(), None);
+        st.toast = None;
+        st.timer = None;
+        st.cfg.bar.dynamic_island = false;
+        assert_eq!(st.level_inside(), None);
+    }
+    #[test]
+    fn brightness_reads_the_screen_it_is_set_for() {
+        let mut st = state();
+        st.light = 0.7;
+        st.screens = vec![os::power::Screen { monitor: 1, level: 0.3 }];
+        assert_eq!(st.light_on(1), (0.3, true));
+        assert_eq!(st.light_on(2), (0.7, false));
+    }
+    #[test]
+    fn a_press_right_after_the_pill_changed_is_not_for_the_new_content() {
+        let mut st = state();
+        let now = Instant::now();
+        st.pill_seen = Some((Pill::Toast, now));
+        assert!(st.pill_settling(now + Duration::from_millis(100)));
+        assert!(!st.pill_settling(now + SETTLE));
+        st.pill_seen = None;
+        assert!(!st.pill_settling(now));
+    }
+    #[test]
+    fn a_mode_that_comes_under_a_pointer_waits_until_it_leaves() {
+        let mut i = IslandContext { mode: IslandMode::Tucked, ..Default::default() };
+        let at = Instant::now();
+        let ms = |n| at + Duration::from_millis(n);
+        assert!(!i.point(Some((140.0, 0.0)), at));
+        assert!(i.point(Some((140.0, 0.0)), ms(200)));
+        assert_eq!(i.adapt(IslandMode::Compact, ms(300)), None);
+        assert_eq!(i.mode, IslandMode::Tucked);
+        assert!(!i.point(None, ms(400)));
+        assert!(i.point(None, ms(600)));
+        assert_eq!(i.mode, IslandMode::Compact);
+        assert!(!i.peek);
     }
 }

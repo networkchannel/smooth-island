@@ -3,6 +3,33 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Smooth: what they will notice, in plain words.
 
+## 0.6.111
+
+### New
+
+- The Dynamic Island is drawn anew. What plays, the time and your notifications each have a block of their own, and what waits for you is red.
+  A ring around the picture on the left shows how far a song, a timer or the battery is.
+- Netflix, Disney+, Prime Video, YouTube, Twitch, Crunchyroll and twenty more show their own logo in the island and in the home panel, in place of
+  the one of the browser.
+- More to do in the open island: a slider for the volume and the brightness, one minute more, pause and stop for a timer, and draw, copy and delete
+  for a screenshot. A notification has room for two lines.
+- The bar has a ground of its own for each group, the time above the date, and a name under each gauge. An app shows on its icon how many
+  notifications it has left.
+
+### Better
+
+- Smooth takes far less memory: 123 MB came down to 39 MB on the computer it was measured on, with the desktop hidden. The moving wallpaper runs on
+  the graphics card that needs the least power, and lets go of it when nobody has seen the desktop for a minute.
+- The content of the island moves with its shape, and the island is not painted while nobody can see it.
+
+### Fixed
+
+- The island no longer opens and closes over and over under the pointer, and does not shrink away while you use it. What it tells stays for as long
+  as you point at it, up to 20 seconds.
+- Turning the wheel over a song shows the volume in the place of its line, and the song stays.
+- "Time is up" waits until it could be seen.
+- The island no longer blows up for a moment when a video goes full screen or comes back.
+
 ## 0.6.110
 
 ### New

@@ -201,6 +201,18 @@ impl App {
                 self.cancel(Tick::Second);
                 self.dirty |= topic::TIMER;
             }
+            Act::TimerAdd(s) => {
+                if let Some(t) = &mut self.st.timer {
+                    t.total += s;
+                    let more = Duration::from_secs(s.max(0) as u64);
+                    match &mut t.paused {
+                        Some(left) => *left += more,
+                        None => t.ends += more,
+                    }
+                }
+                self.cancel(Tick::Second);
+                self.dirty |= topic::TIMER;
+            }
             Act::TimerStop => {
                 self.st.timer = None;
                 self.cancel(Tick::Second);

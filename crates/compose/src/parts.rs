@@ -1,14 +1,14 @@
 //! Small things that move on top of painted content. The compositor runs all of them; once
 //! started they cost the program nothing. Sizes are physical pixels.
 use crate::gfx::{Gfx, Layer};
-use crate::glass::{fade, go, put, span, ui_color};
+use crate::glass::{fade, go, impulse, put, span, ui_color};
 use crate::painter::TextStyle;
-use smooth_motion::Spring;
+use smooth_motion::{Animated, Spring};
 use smooth_shapes::color::Color;
 use smooth_shapes::{rect, Rect};
 use std::cell::Cell;
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use windows::core::*;
 use windows::UI::Composition::*;
 use windows_numerics::{Vector2, Vector3};
@@ -43,6 +43,8 @@ pub struct Frame {
     shape: CompositionSpriteShape,
     line: f32,
     at: Cell<Option<Rect>>,
+    /// Place and size of the outline, each with the speed it has: a new target goes on from there.
+    live: Cell<[Animated; 4]>,
 }
 
 impl Frame {
@@ -58,9 +60,13 @@ impl Frame {
             shape.SetStrokeThickness(line)?;
         }
         visual.Shapes()?.Append(&shape)?;
-        let f = Frame { visual, geo, shape, line, at: Cell::new(None) };
+        let f = Frame { visual, geo, shape, line, at: Cell::new(None), live: Cell::new([Animated::new(0.0); 4]) };
         f.color(gfx, col)?;
         Ok(f)
+    }
+    /// The area it moves in has another size: beyond it nothing would show.
+    pub fn room(&self, (w, h): (f32, f32)) -> Result<()> {
+        self.visual.SetSize(v2(w, h))
     }
     pub fn color(&self, gfx: &Gfx, col: Color) -> Result<()> {
         let b = gfx.compositor.CreateColorBrushWithColor(ui_color(col))?;
@@ -104,6 +110,9 @@ impl Frame {
                 self.geo.SetOffset(v2(a.x, a.y))?;
                 self.geo.SetSize(v2(a.w, a.h))?;
                 Self::parts(a).into_iter().try_for_each(|(n, v)| put(&self.geo, n, v))?;
+                let mut live = self.live.get();
+                live.iter_mut().zip(Self::parts(a)).for_each(|(l, (_, v))| l.set(v));
+                self.live.set(live);
             }
         }
         if was.is_none() {
@@ -111,8 +120,16 @@ impl Frame {
         }
         Ok(())
     }
+    /// Glide to `a` on `on`, from the place and speed the outline has now.
     fn shape_to(&self, a: Rect, on: Spring) -> Result<()> {
-        Self::parts(a).into_iter().try_for_each(|(n, v)| go(&self.geo, n, None, v, Some(on), Duration::ZERO))
+        let now = Instant::now();
+        let mut live = self.live.get();
+        for (l, (n, v)) in live.iter_mut().zip(Self::parts(a)) {
+            let speed = l.go(now, v, Some(on));
+            impulse(&self.geo, n, v, speed, Some(on))?;
+        }
+        self.live.set(live);
+        Ok(())
     }
     fn parts(a: Rect) -> [(&'static HSTRING, f32); 4] {
         [(h!("Offset.X"), a.x), (h!("Offset.Y"), a.y), (h!("Size.X"), a.w), (h!("Size.Y"), a.h)]
