@@ -11,6 +11,7 @@ use smooth_core::config::{Agents, Config, Island};
 use smooth_core::date::Date;
 use smooth_core::edit::TextBox;
 use smooth_core::feeds::{Sky, Town, Weather};
+use smooth_core::groups::Onto;
 use smooth_core::i18n::tr;
 use smooth_core::ics::Event;
 use smooth_core::release::{Note, Release, Version};
@@ -92,6 +93,9 @@ pub fn run(args: &[String]) -> Result<()> {
             st.pal = Palette::new(st.pal.dark, st.pal.accent, strength);
         }
         let sparkle_time: f32 = val("time").and_then(|s| s.parse().ok()).unwrap_or(if st.cfg.look.effective_sparkle_colors().len() > 1 { 1.8 } else { 0.0 });
+        if has("groups") {
+            grouped(&mut st, has("merge"));
+        }
         if let Some(mode) = val("island").filter(|_| name == "bar" || name.starts_with("pill-") || name.starts_with("settings")) {
             st.cfg.bar.dynamic_island = true;
             if name == "bar" {
@@ -239,6 +243,24 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             What::Windows(id.into())
         }
         "carried" => What::Carried(61),
+        "group" | "group-name" | "group-lifted" => {
+            grouped(st, false);
+            let id = st.folders[0].id;
+            st.renaming = Some(id);
+            if name == "group-name" {
+                let mut t = smooth_core::edit::TextBox::new(&st.folder_name(id));
+                t.select_all();
+                st.drafts.insert(Field::Group, t);
+                st.field = Some(Field::Group);
+            }
+            st.lifted = (name == "group-lifted").then(|| "MSEdge".into());
+            What::Group(id)
+        }
+        "lifted" => What::Lifted("MSEdge".into()),
+        "menu-group" => {
+            grouped(st, false);
+            What::Menu(Menu::Group(st.folders[0].id))
+        }
         "quick" => What::Quick(Quick::Main),
         "quick-muted" => {
             st.sound.mic = Some(true);
@@ -280,8 +302,12 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
                 _ => What::Quick(Quick::Tray),
             }
         }
-        "wifi" | "wifi-refreshing" => {
+        "wifi" | "wifi-refreshing" | "wifi-saved" | "wifi-saved-ruled" => {
             st.net.scanning = name == "wifi-refreshing";
+            if name.starts_with("wifi-saved") {
+                (st.net.blocked, st.net.ruled, st.wifi_ask) = (true, name == "wifi-saved-ruled", None);
+                st.net.networks.iter_mut().for_each(|w| (w.signal, w.secure, w.known) = (0, false, true));
+            }
             What::Quick(Quick::Wifi)
         }
         "bluetooth" => What::Quick(Quick::Bluetooth),
@@ -687,6 +713,22 @@ fn paint(gfx: &Rc<Gfx>, st: &State, list: &[What], scale: f32, background: Optio
     Ok((pw, ph, px))
 }
 
+/// Two groups on the bar. `merge`: one app is held above another.
+fn grouped(st: &mut State, merge: bool) {
+    let ids: Vec<String> = st.tasks.iter().map(|t| t.id.clone()).collect();
+    st.order = ids.clone();
+    let id = st.cfg.bar.join(&ids[5], &Onto::App(ids[1].clone()), "Desk");
+    st.cfg.bar.join(&ids[6], &Onto::Group(id), "");
+    st.cfg.bar.join(&ids[7], &Onto::Group(id), "");
+    st.cfg.bar.join(&ids[3], &Onto::App(ids[2].clone()), "Two");
+    let mut tasks = std::mem::take(&mut st.tasks);
+    st.sort_groups(&mut tasks);
+    st.tasks = tasks;
+    if merge {
+        (st.holding, st.merge) = (Some(ids[0].clone()), Some(ids[4].clone()));
+    }
+}
+
 /// A made-up day, so that every view has something to show.
 fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
     let mut cfg = Config::default();
@@ -810,6 +852,7 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
         bluetooth: Some(true),
         networks: vec![wifi("Lighthouse", 90, true, true, true), wifi("Harbour Guest", 70, false, false, false), wifi("Library", 40, true, false, false)],
         blocked: false,
+        ruled: false,
         failed: Some("Harbour Guest".into()),
         devices: vec![bt("Headphones", true, Some(80)), bt("Keyboard", false, None)],
     };

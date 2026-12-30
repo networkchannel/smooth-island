@@ -575,7 +575,12 @@ impl Page {
         let mut old = std::mem::take(&mut self.sprites);
         for s in &list {
             let r = px(s.r, k);
-            let was = old.remove(&s.key);
+            let mut was = old.remove(&s.key);
+            if was.is_none() && matches!(s.draw, Drawn::Folder(..)) {
+                // Two apps became a group: the picture that showed it becomes the group, without a blink.
+                let shown = old.iter().find(|(key, l)| matches!(l.sprite.draw, Drawn::Folder(..)) && !list.iter().any(|s| s.key == **key));
+                was = shown.map(|(key, _)| key.clone()).and_then(|key| old.remove(&key));
+            }
             let fresh = was.is_none();
             let mut live = was.unwrap_or(Live { sprite: s.clone(), pic: None, dot: None, wave: None, target: None });
             let q = if matches!(s.draw, Drawn::Tile(_)) { crate::ui::TILE * k } else { r.h / 2.0 };
@@ -674,6 +679,13 @@ impl Page {
             }
         }
         Ok(())
+    }
+    /// A held sprite goes into the group under it, which then shows it, or comes back out.
+    pub fn swallow(&self, cx: &Cx, key: &str, inside: bool) -> Result<()> {
+        let Some((_, l)) = self.sprites.get(key).and_then(|l| l.pic.as_ref()) else { return Ok(()) };
+        let (to, time, on) = if inside { (0.0, cx.motion.content_out(), cx.motion.feedback()) } else { (1.0, cx.motion.content_in(), cx.motion.follow()) };
+        fade(&l.visual, None, to, time, Duration::ZERO)?;
+        scale(&l.visual, None, if inside { 0.4 } else { 1.0 }, on, Duration::ZERO)
     }
 
     /// The side of a picture that is towards the edge of the screen.

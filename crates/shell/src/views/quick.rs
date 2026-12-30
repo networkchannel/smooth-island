@@ -391,12 +391,30 @@ fn wifi(ui: &mut Ui, mut a: Rect) {
     a.cut_bottom(10.0);
     if !on {
         ui.empty(a, g::WIFI[0], tr("Wi-Fi is off"), "");
-    } else if st.net.blocked {
-        ui.empty(rect(a.x, a.y, a.w, a.h - 40.0), g::PLACE, tr("Windows hides the network list"), tr("Allow location access for desktop apps"));
-        ui.button(rect(a.cx() - 90.0, a.bottom() - 110.0, 180.0, 34.0), None, tr("Open settings"), Kind::Normal, Act::Url("ms-settings:privacy-location".into()));
+    } else if st.net.blocked && st.net.networks.is_empty() {
+        let how = if st.net.ruled { tr("A rule on this PC blocks location") } else { tr("Allow location access for desktop apps") };
+        ui.empty(rect(a.x, a.y, a.w, a.h - 40.0), g::PLACE, tr("Windows hides the network list"), how);
+        // Under a rule that page has nothing to switch.
+        if !st.net.ruled {
+            ui.button(rect(a.cx() - 90.0, a.bottom() - 110.0, 180.0, 34.0), None, tr("Open settings"), Kind::Normal, Act::Url("ms-settings:privacy-location".into()));
+        }
     } else if st.net.networks.is_empty() {
         ui.empty(a, g::WIFI[4], tr("Looking for networks…"), "");
     } else {
+        if st.net.blocked {
+            let c = ui.c;
+            let r = a.cut_top(48.0);
+            a.cut_top(6.0);
+            let why = if st.net.ruled { tr("A rule on this PC blocks location") } else { tr("Location is switched off in Windows") };
+            if !st.net.ruled {
+                ui.spot(r, tr("Open settings"), 12.0, Act::Url("ms-settings:privacy-location".into()));
+            }
+            let mut r = r.inset(12.0, 0.0);
+            ui.p.icon(g::PLACE, r.cut_left(20.0), 15.0, c.accent);
+            r.cut_left(12.0);
+            ui.text(tr("Only your saved networks"), rect(r.x, r.y + 6.0, r.w, 20.0), 13.0, 600, c.text);
+            ui.text(why, rect(r.x, r.y + 25.0, r.w, 16.0), 11.5, 400, c.dim);
+        }
         let ask = st.wifi_ask.is_some() as u8 as f32 * 46.0;
         ui.out.body = Some((a, st.net.networks.len() as f32 * 48.0 + ask));
     }
@@ -647,7 +665,9 @@ pub fn body(ui: &mut Ui, q: Quick) {
                 let ask = w.secure && !w.known;
                 ui.spot(r, &w.ssid, 12.0, if w.connected { Act::Disconnect } else { Act::Connect(w.ssid.clone(), ask) }).role = Role::Radio(w.connected);
                 let mut r = r.inset(12.0, 0.0);
-                ui.p.icon(g::WIFI[(w.signal as usize / 25).clamp(1, 4)], r.cut_left(20.0), 16.0, if w.connected { c.accent } else { c.text });
+                // How strong a network is, Windows does not tell without the location permission.
+                let bars = if st.net.blocked { 4 } else { (w.signal as usize / 25).clamp(1, 4) };
+                ui.p.icon(g::WIFI[bars], r.cut_left(20.0), 16.0, if w.connected { c.accent } else { c.text });
                 r.cut_left(12.0);
                 if w.secure {
                     ui.p.icon(g::LOCK, r.cut_right(18.0), 11.0, c.faint);

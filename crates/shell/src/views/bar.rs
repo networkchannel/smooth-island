@@ -9,6 +9,7 @@ use smooth_core::color::{Color, Palette};
 use smooth_core::config::{Ai, Amount, Count, Detail, DiskShows, Island};
 use smooth_core::date::{countdown, minutes, Date};
 use smooth_core::feeds::Sky;
+use smooth_core::groups::Entry;
 use smooth_core::i18n::{plural, span, tr, weekday_short};
 use smooth_core::{rect, Rect};
 
@@ -653,35 +654,54 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
         s.alt = Act::Open(What::Menu(Menu::Power));
         s.pic = Some(START.into());
     });
-    let tasks = st.tasks_on(ctx.monitor);
-    let n = tasks.len().min(ctx.apps);
+    let entries = st.entries(ctx.monitor);
+    let n = entries.len().min(ctx.apps);
+    // A group is a little larger than an icon, or what is in it could not be told apart.
+    let folder_size = (icon_size * 1.2).min(bar_h(st) - 13.0).max(icon_size).round();
     let unread = if f.ui.is_some() { st.unread_by_app() } else { Default::default() };
-    for t in &tasks[..n] {
+    for e in &entries[..n] {
         f.add(slot, |ui, r| {
-            let name = st.app_name(&t.id);
-            let on = t.windows.contains(&st.active);
-            let alert = st.alert(t);
-            let open = if t.windows.is_empty() { String::new() } else { format!(", {}", plural(t.windows.len() as u64, "window", "windows")) };
-            let unread = unread.get(&t.id).copied().unwrap_or(0);
-            let s = ui.spot(r.center(spot_sz.0, spot_sz.1), &format!("{name}{open}"), 11.0, Act::App(t.id.clone()));
-            s.alt = Act::Open(What::Menu(Menu::App(t.id.clone())));
-            s.tip = Some(name.clone());
-            if unread > 0 {
-                s.detail = format!("{} {unread}", tr("Unread:"));
-            }
-            s.drag = Some(t.id.clone());
-            s.pic = s.drag.clone();
-            let icon = rect(r.cx() - icon_size / 2.0, r.cy() - icon_size / 2.0 - 2.0, icon_size, icon_size);
-            let key = st.cfg.bar.icons.get(&t.id).unwrap_or(&t.id);
-            let draw = match ui.st.icon(key) {
-                Some(b) => match unread {
-                    n if n > 0 => Drawn::Badged(b, n),
-                    _ => Drawn::Icon(b, 1.0),
-                },
-                None => Drawn::Letter(name),
+            let (key, tasks) = (e.key(), e.tasks());
+            let windows: usize = tasks.iter().map(|t| t.windows.len()).sum();
+            let on = tasks.iter().any(|t| t.windows.contains(&st.active));
+            let alert = tasks.iter().any(|t| st.alert(t));
+            let unread: usize = tasks.iter().filter_map(|t| unread.get(&t.id)).sum();
+            let (name, act, menu) = match e {
+                Entry::App(t) => (st.app_name(&t.id), Act::App(t.id.clone()), Menu::App(t.id.clone())),
+                Entry::Group(id, _) => (st.folder_name(*id), Act::Toggle(What::Group(*id)), Menu::Group(*id)),
             };
-            ui.out.sprites.push(Sprite { key: t.id.clone(), r: icon, draw, magnify: true });
-            if !t.windows.is_empty() {
+            let open = if windows == 0 { String::new() } else { format!(", {}", plural(windows as u64, "window", "windows")) };
+            let s = ui.spot(r.center(spot_sz.0, spot_sz.1), &format!("{name}{open}"), 11.0, act);
+            s.alt = Act::Open(What::Menu(menu));
+            s.tip = Some(name.clone());
+            if matches!(e, Entry::Group(..)) {
+                s.detail = tasks.iter().map(|t| st.app_name(&t.id)).collect::<Vec<_>>().join(", ");
+            }
+            if unread > 0 {
+                let more = if s.detail.is_empty() { "" } else { ". " };
+                s.detail += &format!("{more}{} {unread}", tr("Unread:"));
+            }
+            s.drag = Some(key.clone());
+            s.pic = s.drag.clone();
+            // What is held above it shows in it before it is let go.
+            let lit = st.merge.as_ref() == Some(&key);
+            let folder = lit || matches!(e, Entry::Group(..));
+            let size = if folder { folder_size } else { icon_size };
+            let icon = rect(r.cx() - size / 2.0, r.cy() - size / 2.0 - 2.0, size, size);
+            let draw = if folder {
+                let more = st.holding.iter().filter(|_| lit).map(String::as_str);
+                // The one that joins has to be seen, however many there are.
+                let room = if lit { 3 } else { 4 };
+                Drawn::Folder(tasks.iter().take(room).map(|t| t.id.as_str()).chain(more).map(|id| super::group::mini(st, id)).collect(), unread, lit)
+            } else {
+                match super::group::mini(st, &key).0 {
+                    Some(b) if unread > 0 => Drawn::Badged(b, unread),
+                    Some(b) => Drawn::Icon(b, 1.0),
+                    None => Drawn::Letter(name),
+                }
+            };
+            ui.out.sprites.push(Sprite { key: key.clone(), r: icon, draw, magnify: true });
+            if windows > 0 {
                 // A single, low-contrast selection glides behind the active app.
                 if on {
                     let di = st.cfg.bar.dynamic_island;
@@ -696,7 +716,7 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
                     } else {
                         14.0
                     }
-                } else if t.windows.len() > 1 {
+                } else if windows > 1 {
                     8.0
                 } else {
                     4.0
@@ -708,13 +728,13 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
                 } else {
                     c.faint
                 };
-                ui.out.sprites.push(Sprite { key: format!("dot:{}", t.id), r: rect(r.cx() - w / 2.0, r.bottom() - 6.0, w, 3.0), draw: Drawn::Dot(col), magnify: false });
+                ui.out.sprites.push(Sprite { key: format!("dot:{key}"), r: rect(r.cx() - w / 2.0, r.bottom() - 6.0, w, 3.0), draw: Drawn::Dot(col), magnify: false });
             }
         });
     }
-    if n < tasks.len() {
+    if n < entries.len() {
         f.add(slot, |ui, r| {
-            let alert = tasks[n..].iter().any(|t| st.alert(t));
+            let alert = entries[n..].iter().flat_map(Entry::tasks).any(|t| st.alert(t));
             ui.p.icon(g::MORE, r, 16.0, if alert { c.warn } else { c.dim });
             ui.spot(r.center(spot_sz.0, spot_sz.1), tr("More apps"), 11.0, Act::Toggle(What::Widget(Island::Apps)));
         });

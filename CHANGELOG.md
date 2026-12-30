@@ -3,6 +3,24 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Smooth: what they will notice, in plain words.
 
+## 0.6.112
+
+### New
+
+- Apps on the bar can be put in groups. Drag one onto another, wait until it goes in, let go, and give the group a name. A click opens the group.
+  In there you drag apps to sort them, and drag one out to take it out of the group. A right click renames the group or takes it apart.
+- The bar can sort itself: *Settings → Bar → Group apps by theme* puts apps of a kind together, such as games, browsers or AI. It is off until
+  you turn it on.
+
+### Better
+
+- The name of a button on the bar no longer lies on top of the panel that this button has opened.
+
+### Fixed
+
+- You can change the Wi-Fi network again where Windows keeps the networks around you from programs because location is off. The panel then lists the
+  networks this computer already knows, connects to them, and says why it cannot show the others.
+
 ## 0.6.111
 
 ### New

@@ -1,6 +1,7 @@
 //! The controls. A view is a function that draws itself and says what can be clicked;
 //! anything that has to move is declared here and carried out by the compositor.
 use crate::state::*;
+use crate::views::group::Mini;
 use smooth_compose::{Align, Bitmap, Painter, TextStyle};
 use smooth_core::color::{Color, Palette};
 use smooth_core::{rect, Rect};
@@ -87,6 +88,7 @@ pub mod g {
     pub const PICKER: char = '\u{EF3C}';
     pub const ACCESS: char = '\u{E776}';
     pub const EDIT: char = '\u{E70F}';
+    pub const OUT: char = '\u{E8A7}';
     pub const KEY: char = '\u{E8D7}';
     pub const STOP: char = '\u{E71A}';
     pub const BATTERY: [char; 11] = ['\u{E850}', '\u{E851}', '\u{E852}', '\u{E853}', '\u{E854}', '\u{E855}', '\u{E856}', '\u{E857}', '\u{E858}', '\u{E859}', '\u{E83F}'];
@@ -143,6 +145,8 @@ pub enum Drawn {
     Letter(String),
     /// An icon with the number of its notifications on its corner.
     Badged(Rc<Bitmap>, usize),
+    /// Some apps behind one button, how many notifications they have, and whether something is about to join them.
+    Folder(Vec<Mini>, usize, bool),
     Dot(Color),
     /// A square with soft corners, behind what is active.
     Tile(Color),
@@ -155,6 +159,7 @@ impl PartialEq for Drawn {
             (Drawn::Icon(a, x), Drawn::Icon(b, y)) => Rc::ptr_eq(a, b) && x == y,
             (Drawn::Letter(a), Drawn::Letter(b)) => a == b,
             (Drawn::Badged(a, x), Drawn::Badged(b, y)) => Rc::ptr_eq(a, b) && x == y,
+            (Drawn::Folder(a, x, l), Drawn::Folder(b, y, m)) => crate::views::group::same(a, b) && x == y && l == m,
             (Drawn::Dot(a), Drawn::Dot(b)) | (Drawn::Tile(a), Drawn::Tile(b)) => a == b,
             (Drawn::Mark, Drawn::Mark) => true,
             _ => false,
@@ -505,6 +510,17 @@ pub fn letter(p: &Painter, c: &Palette, name: &str, r: Rect) {
     p.text(&l, r, Ui::style(r.h * 0.5, 600, c.dim, Align::Center));
 }
 
+/// How many notifications there are, on the corner of a picture.
+fn badge(p: &Painter, n: usize, r: Rect, side: f32) {
+    let s = side.round();
+    let at = rect(r.right() - s, r.y, s, s);
+    let text = if n > 9 { "9+".to_string() } else { n.to_string() };
+    // Dark around it, so that it stands off from an icon of any colour.
+    p.fill(at, s / 2.0, Color::BLACK.alpha(0.55));
+    p.fill(at.inset(0.75, 0.75), s / 2.0, crate::views::island::ALERT);
+    p.text(&text, at, Ui::style(s * if n > 9 { 0.56 } else { 0.70 }, 700, Color::WHITE, Align::Center));
+}
+
 /// The corners of a `Drawn::Tile`.
 pub const TILE: f32 = 12.0;
 pub fn draw_sprite(p: &Painter, c: &Palette, d: &Drawn, r: Rect) {
@@ -513,13 +529,13 @@ pub fn draw_sprite(p: &Painter, c: &Palette, d: &Drawn, r: Rect) {
         Drawn::Letter(n) => letter(p, c, n, r),
         Drawn::Badged(b, n) => {
             p.image_fit(b, r, 1.0);
-            let s = (r.h * 0.56).round();
-            let at = rect(r.right() - s, r.y, s, s);
-            let text = if *n > 9 { "9+".to_string() } else { n.to_string() };
-            // Dark around it, so that it stands off from an icon of any colour.
-            p.fill(at, s / 2.0, Color::BLACK.alpha(0.55));
-            p.fill(at.inset(0.75, 0.75), s / 2.0, crate::views::island::ALERT);
-            p.text(&text, at, Ui::style(s * if *n > 9 { 0.56 } else { 0.70 }, 700, Color::WHITE, Align::Center));
+            badge(p, *n, r, r.h * 0.56);
+        }
+        Drawn::Folder(apps, n, lit) => {
+            crate::views::group::picture(p, c, apps, *lit, r);
+            if *n > 0 {
+                badge(p, *n, r, r.h * 0.45);
+            }
         }
         Drawn::Dot(col) => p.fill(r, r.h / 2.0, *col),
         Drawn::Tile(col) => p.fill(r, TILE, *col),

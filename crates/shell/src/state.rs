@@ -7,6 +7,8 @@ use smooth_core::config::{Agents, AppsOn, Config, Island};
 use smooth_core::date::{minutes, Date};
 use smooth_core::edit::TextBox;
 use smooth_core::feeds::{Town, Weather};
+use smooth_core::groups::{self, Entry, Group, Theme};
+use smooth_core::i18n::tr;
 use smooth_core::ics::Event;
 use smooth_core::release::{Release, Version};
 use smooth_core::service::Service;
@@ -42,6 +44,10 @@ pub enum What {
     Weather,
     /// The windows of one app.
     Windows(String),
+    /// The apps of a group on the bar.
+    Group(u32),
+    /// One of them on the pointer.
+    Lifted(String),
     /// One of them, taken from there by the pointer.
     Carried(isize),
     Menu(Menu),
@@ -64,6 +70,7 @@ pub enum Quick {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Menu {
     App(String),
+    Group(u32),
     StartApp(String),
     /// Asks first: many uninstallers do not.
     Uninstall(String),
@@ -120,6 +127,8 @@ pub enum Field {
     Filter,
     /// The search in what was copied.
     Clips,
+    /// The name of a group.
+    Group,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -173,6 +182,11 @@ pub enum Act {
     StartPin(String, bool),
     Uninstall(String),
     HideApp(String),
+    /// Give a group another name.
+    Rename(u32),
+    /// Put its apps back on the bar.
+    Ungroup(u32),
+    TakeOut(String),
     ChooseIcon(String),
     ResetIcon(String),
     CloseApp(String),
@@ -635,6 +649,15 @@ pub struct State {
     pub selected: usize,
     pub screen_day: i64,
     pub wifi_ask: Option<String>,
+    /// The groups on the bar.
+    pub folders: Vec<Group>,
+    /// The group whose name is in the field.
+    pub renaming: Option<u32>,
+    /// What is dragged along the bar, and what would take it in if it were dropped now.
+    pub holding: Option<String>,
+    pub merge: Option<String>,
+    /// The app that was lifted out of its group.
+    pub lifted: Option<String>,
     pub switch: Vec<isize>,
     pub switch_hover: Option<isize>,
     pub monitor: isize,
@@ -735,6 +758,11 @@ impl State {
             selected: 0,
             screen_day: 0,
             wifi_ask: None,
+            folders: vec![],
+            renaming: None,
+            holding: None,
+            merge: None,
+            lifted: None,
             switch: vec![],
             switch_hover: None,
             monitor: 0,
@@ -851,6 +879,35 @@ impl State {
             return self.tasks.clone();
         }
         smooth_core::tasks::only(&self.tasks, monitor == self.main, |h| self.wins.iter().any(|w| w.hwnd == h && w.monitor == monitor))
+    }
+    /// The same with the groups they are in.
+    pub fn entries(&self, monitor: isize) -> Vec<Entry> {
+        groups::entries(&self.tasks_on(monitor), &self.folders)
+    }
+    /// What an app is for.
+    pub fn theme(&self, id: &str) -> Option<Theme> {
+        match self.app(id) {
+            Some(a) if a.kind == os::apps::Kind::Game => Some(Theme::Games),
+            _ => groups::theme(id, &self.app_name(id)),
+        }
+    }
+    /// Find the groups for these apps and bring each together.
+    pub fn sort_groups(&mut self, tasks: &mut [Task]) {
+        let smart = self.cfg.bar.smart_groups;
+        let shown: Vec<_> = tasks.iter().map(|t| (t.id.clone(), if smart { self.theme(&t.id) } else { None })).collect();
+        self.folders = groups::folders(&self.cfg.bar, &shown);
+        groups::gather(&mut self.order, &self.folders);
+        tasks.sort_by_key(|t| self.order.iter().position(|o| *o == t.id));
+    }
+    pub fn folder_name(&self, id: u32) -> String {
+        match self.folders.iter().find(|g| g.id == id).filter(|g| !g.name.is_empty()) {
+            Some(g) => g.name.clone(),
+            None => tr(Theme::of_group(id).map_or("Group", Theme::name)).into(),
+        }
+    }
+    /// The picture on the bar that stands for an app: its own, or that of its group.
+    pub fn stand_in(&self, id: &str) -> String {
+        self.folders.iter().find(|g| g.apps.iter().any(|a| a == id)).map_or_else(|| id.into(), |g| groups::key(g.id))
     }
     /// The windows an app button of that screen stands for, front to back. If they are all elsewhere, those.
     pub fn windows_on(&self, id: &str, monitor: isize) -> Vec<&os::wins::Win> {

@@ -10,6 +10,7 @@ use windows::Devices::Radios::*;
 use windows::Networking::Connectivity::*;
 use windows::Win32::Foundation::*;
 use windows::Win32::NetworkManagement::WiFi::*;
+use windows::Win32::System::Registry::HKEY_LOCAL_MACHINE;
 
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct Wifi {
@@ -41,8 +42,11 @@ pub struct Net {
     pub bluetooth: Option<bool>,
     pub networks: Vec<Wifi>,
     pub scanning: bool,
-    /// Windows wants the location permission before it lists networks.
+    /// Windows wants the location permission before it lists networks. Until then `networks` has the saved ones only,
+    /// whether they are near or not.
     pub blocked: bool,
+    /// Location is switched off by a rule of this computer, so the settings of Windows cannot allow it.
+    pub ruled: bool,
     /// The network that could not be joined last time.
     pub failed: Option<String>,
     pub devices: Vec<Bluetooth>,
@@ -80,6 +84,23 @@ fn status(n: &mut Net) {
     n.wireless = p.IsWlanConnectionProfile().unwrap_or(false);
     n.name = p.ProfileName().map(|s| s.to_string()).unwrap_or_default();
     n.bars = p.GetSignalBars().and_then(|b| b.Value()).unwrap_or(4).min(4);
+}
+
+/// Name of the Wi-Fi network this computer is on, also while a cable is what it uses. Needs no location permission.
+fn joined() -> Option<String> {
+    let on = |p: &ConnectionProfile| p.IsWlanConnectionProfile().unwrap_or(false) && p.GetNetworkConnectivityLevel().is_ok_and(|l| l != NetworkConnectivityLevel::None);
+    let p = NetworkInformation::GetConnectionProfiles().ok()?.into_iter().find(on)?;
+    p.ProfileName().ok().map(|s| s.to_string())
+}
+/// Mark the saved network that is in use and put it first; the others stay in the order Windows prefers them.
+fn mark(networks: &mut [Wifi], joined: Option<&str>) {
+    for w in networks.iter_mut() {
+        w.connected = joined == Some(&w.profile);
+    }
+    networks.sort_by_key(|w| !w.connected);
+}
+fn ruled() -> bool {
+    crate::util::reg_u32(HKEY_LOCAL_MACHINE, r"SOFTWARE\Policies\Microsoft\Windows\LocationAndSensors", "DisableLocation") == Some(1)
 }
 
 struct Entry {
@@ -165,7 +186,26 @@ impl Wlan {
     fn read(&self, net: &mut Net) {
         match self.list() {
             Ok(l) => (net.networks, net.blocked) = (l, false),
-            Err(e) => net.blocked = e == ERROR_ACCESS_DENIED.0,
+            Err(e) => {
+                net.blocked = e == ERROR_ACCESS_DENIED.0;
+                if net.blocked {
+                    (net.networks, net.ruled) = (self.saved(), ruled());
+                }
+            }
+        }
+    }
+    /// The networks this computer knows. Windows tells them without the location permission, and can join them by name.
+    fn saved(&self) -> Vec<Wifi> {
+        unsafe {
+            let mut l = std::ptr::null_mut();
+            if WlanGetProfileList(self.handle, &self.interface, None, &mut l) != 0 || l.is_null() {
+                return vec![];
+            }
+            let all = std::slice::from_raw_parts((*l).ProfileInfo.as_ptr(), (*l).dwNumberOfItems as usize);
+            let out = all.iter().map(|p| crate::util::text(&p.strProfileName)).filter(|n| !n.is_empty());
+            let out = out.map(|n| Wifi { ssid: n.clone(), known: true, profile: n, ..Default::default() }).collect();
+            WlanFreeMemory(l as _);
+            out
         }
     }
     fn list(&self) -> std::result::Result<Vec<Wifi>, u32> {
@@ -173,7 +213,13 @@ impl Wlan {
     }
     /// `Some(forget_on_fail)` when a connection attempt started.
     fn connect(&self, ssid: &str, password: Option<&str>) -> Option<bool> {
-        let entries = self.entries().unwrap_or_default();
+        let entries = match self.entries() {
+            Ok(l) => l,
+            Err(e) if e == ERROR_ACCESS_DENIED.0 && password.is_none() => {
+                return self.saved().iter().any(|w| w.profile == ssid).then(|| self.join(ssid)).filter(|ok| *ok).map(|_| false);
+            }
+            Err(_) => return None,
+        };
         // Gone since the list was shown.
         let e = entries.iter().find(|e| e.wifi.ssid == ssid)?;
         let save = |xml: String, replace: bool| unsafe {
@@ -198,15 +244,18 @@ impl Wlan {
             }
             None => return None,
         };
-        let name = HSTRING::from(name);
-        let c = WLAN_CONNECTION_PARAMETERS { wlanConnectionMode: wlan_connection_mode_profile, strProfile: PCWSTR(name.as_ptr()), dot11BssType: dot11_BSS_type_any, ..Default::default() };
-        if unsafe { WlanConnect(self.handle, &self.interface, &c, None) } != 0 {
+        if !self.join(name) {
             if forget_on_fail {
                 self.forget(ssid);
             }
             return None;
         }
         Some(forget_on_fail)
+    }
+    fn join(&self, profile: &str) -> bool {
+        let name = HSTRING::from(profile);
+        let c = WLAN_CONNECTION_PARAMETERS { wlanConnectionMode: wlan_connection_mode_profile, strProfile: PCWSTR(name.as_ptr()), dot11BssType: dot11_BSS_type_any, ..Default::default() };
+        unsafe { WlanConnect(self.handle, &self.interface, &c, None) == 0 }
     }
     fn forget(&self, profile: &str) {
         unsafe {
@@ -375,7 +424,10 @@ pub fn start(post: Post<Net>) -> Sender<Cmd> {
                 }
                 Cmd::Check(ssid, left, forget_on_fail) => {
                     if let Some(w) = Wlan::open() {
-                        let on = w.list().is_ok_and(|l| l.iter().any(|w| w.ssid == ssid && w.connected));
+                        let on = match w.list() {
+                            Ok(l) => l.iter().any(|w| w.ssid == ssid && w.connected),
+                            Err(e) => e == ERROR_ACCESS_DENIED.0 && joined().as_ref() == Some(&ssid),
+                        };
                         if on {
                             later(&own, 0, Cmd::Scan);
                         } else if left > 0 {
@@ -409,6 +461,9 @@ pub fn start(post: Post<Net>) -> Sender<Cmd> {
                         pending = Scan::start(w, own.clone());
                     }
                 }
+            }
+            if net.blocked {
+                mark(&mut net.networks, joined().as_deref());
             }
             net.scanning = pending.is_some();
             if devices {
@@ -460,6 +515,25 @@ mod tests {
         assert!(matches!(Scan::next(&rx, Some(Instant::now() + Duration::from_secs(4))), Some(Cmd::Disconnect)));
         let until = Instant::now();
         assert!(matches!(Scan::next(&rx, Some(until)), Some(Cmd::Scanned(t)) if t == until));
+    }
+    #[test]
+    fn the_saved_network_in_use_comes_first_and_the_others_keep_their_order() {
+        let saved = |n: &str| Wifi { ssid: n.into(), profile: n.into(), known: true, ..Default::default() };
+        let mut l = vec![saved("a"), saved("b"), saved("c")];
+        let names = |l: &[Wifi]| l.iter().map(|w| (w.ssid.clone(), w.connected)).collect::<Vec<_>>();
+        mark(&mut l, Some("c"));
+        assert_eq!(names(&l), [("c".into(), true), ("a".into(), false), ("b".into(), false)]);
+        mark(&mut l, None);
+        assert!(l.iter().all(|w| !w.connected));
+    }
+    /// Reads only. Tells whether the names agree, not what they are.
+    #[test]
+    #[ignore = "needs Wi-Fi"]
+    fn the_network_in_use_is_one_of_the_saved_ones() {
+        let saved = Wlan::open().unwrap().saved();
+        let on = joined();
+        println!("{} saved, joined: {}, by a rule: {}", saved.len(), on.is_some(), ruled());
+        assert!(saved.iter().any(|w| Some(&w.profile) == on.as_ref()));
     }
     #[test]
     fn open_profile() {

@@ -34,7 +34,9 @@ pub struct Panel {
 /// A window taken from the bar by its picture, on its way to another place.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Cargo {
-    pub win: isize,
+    /// None for an app out of a group: which one, the state knows.
+    pub win: Option<isize>,
+    pub size: (f32, f32),
     /// The pointer, on the desktop, and where on the picture it holds it, in units of the interface.
     pub at: (i32, i32),
     pub grip: (f32, f32),
@@ -479,6 +481,12 @@ impl Overlay {
         // What floats: at most one popover, one sheet, one menu, one tooltip.
         let floating = |p: &Option<Panel>, sheet: bool| p.clone().filter(|p| grown.is_none() && in_the_middle(&p.what) == sheet);
         let apps = places.iter().find(|i| i.0 == Island::Apps && st.cfg.bar.magnify).map(|i| i.1);
+        // A group moves along the bar while its panel is open, when it is made for example.
+        let group = self.bar.iter().find(|b| b.0 == Island::Apps).and_then(|(_, s)| {
+            let w = panel.as_ref().map(|p| &p.what).filter(|w| matches!(w, What::Group(_)))?;
+            let b = s.page.out.spots.iter().find(|b| matches!(&b.act, Act::Toggle(t) if t == w))?;
+            Some(b.r.offset(s.rect.x, s.rect.y))
+        });
         let rect_of = |p: &Panel| {
             let s = views::size(st, &sh, cx.ctx, &p.what);
             match &p.what {
@@ -487,6 +495,7 @@ impl Overlay {
                 // A lightly lifted hovered app still clears the bar by a couple pixels.
                 What::Tip(_) => layout::above(st, cx.ctx, p.from, s, if apps.is_some_and(|a| a.contains(p.from.cx(), p.from.cy())) { 11.0 } else { 9.0 }),
                 w if st.cfg.bar.floating_panels && panel_owner(w).is_some() => layout::popover(st, cx.ctx, p.from, s),
+                What::Group(_) => layout::above(st, cx.ctx, group.unwrap_or(p.from), s, 14.0),
                 _ => layout::above(st, cx.ctx, p.from, s, 10.0),
             }
         };
@@ -532,7 +541,7 @@ impl Overlay {
     /// The picture of a carried window, if any of it is on this screen.
     fn card(&self, c: &Cargo) -> Option<Rect> {
         let (x, y) = self.point(c.at.0 - self.m.x, c.at.1 - self.m.y);
-        let (w, h) = views::widgets::PREVIEW;
+        let (w, h) = c.size;
         let r = rect(x - c.grip.0, y - c.grip.1, w, h);
         (r.right() > 0.0 && r.x < self.ctx.w && r.bottom() > 0.0 && r.y < self.ctx.h).then_some(r)
     }
@@ -547,7 +556,8 @@ impl Overlay {
         }
         let cx = Cx { gfx: &self.gfx, st, motion, ctx: self.ctx, scale: self.scale };
         let size = (self.m.w as f32, self.m.h as f32);
-        let card = cargo.and_then(|c| Some((What::Carried(c.win), self.card(c)?)));
+        let what = |c: &Cargo| c.win.map(What::Carried).or_else(|| st.lifted.clone().map(What::Lifted));
+        let card = cargo.and_then(|c| Some((what(c)?, self.card(c)?)));
         match (self.cargo.as_mut(), &card) {
             (Some(s), Some((what, r))) => s.update(&cx, what, *r, dirty, None)?,
             (None, Some((what, r))) => {

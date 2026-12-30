@@ -35,6 +35,8 @@ fn brings_nothing(a: &Act) -> bool {
             | Act::StartPin(..)
             | Act::ResetIcon(_)
             | Act::HideApp(_)
+            | Act::Ungroup(_)
+            | Act::TakeOut(_)
             | Act::CloseApp(_)
             | Act::EndTask(_)
             | Act::EndProcess(_)
@@ -79,8 +81,10 @@ impl App {
                 if self.is_open(&w, at.monitor) && !self.soft {
                     self.close(true)
                 } else {
-                    let from = (self.st.cfg.bar.floating_panels && (panel_owner(&w).is_some() || matches!(w, What::Widget(_))) || matches!(w, What::Widget(smooth_core::config::Island::Apps)))
-                        .then_some(at.from);
+                    let group = matches!(w, What::Group(_)) && matches!(at.slot, Slot::Bar(_));
+                    let from =
+                        (group || self.st.cfg.bar.floating_panels && (panel_owner(&w).is_some() || matches!(w, What::Widget(_))) || matches!(w, What::Widget(smooth_core::config::Island::Apps)))
+                            .then_some(at.from);
                     self.open(w, Some(at.monitor), from)
                 }
             }
@@ -133,6 +137,15 @@ impl App {
                 }
             }
             Act::HideApp(id) => self.set(|c| c.bar.hidden_apps.push(id)),
+            Act::Rename(id) => {
+                self.open(What::Group(id), Some(at.monitor), None);
+                self.set_field(Some(Field::Group));
+            }
+            Act::Ungroup(id) => {
+                let apps = self.st.folders.iter().find(|g| g.id == id).map(|g| g.apps.clone()).unwrap_or_default();
+                self.ungroup(&apps);
+            }
+            Act::TakeOut(id) => self.ungroup(&[id]),
             Act::ChooseIcon(id) => {
                 self.close(false);
                 jobs::choose_icon(&self.link, id);
@@ -771,7 +784,7 @@ impl App {
                     self.say(tr("There is no such file"), &from);
                 }
             }
-            Field::Name | Field::Font | Field::Github => self.set_field(None),
+            Field::Name | Field::Font | Field::Github | Field::Group => self.set_field(None),
         }
     }
     /// Fields that hold a setting take effect when they are left.
@@ -781,6 +794,14 @@ impl App {
         match f {
             Field::Name => self.set(|c| c.general.name = t),
             Field::Font => self.set(|c| c.look.font = t),
+            Field::Group => {
+                let Some(id) = self.st.renaming else { return };
+                if t != self.st.folder_name(id) {
+                    let name: String = t.chars().take(32).collect();
+                    self.set(|c| c.bar.rename_group(id, &name));
+                }
+                self.name_draft();
+            }
             Field::Github => {
                 // A pasted address of the profile is fine too.
                 let name = t.trim_end_matches('/').rsplit(['/', '@']).next().unwrap_or("").to_string();
@@ -788,6 +809,14 @@ impl App {
             }
             _ => {}
         }
+    }
+
+    /// Fill the field with the name of the group, ready to be typed over.
+    pub fn name_draft(&mut self) {
+        let Some(id) = self.st.renaming else { return };
+        let mut t = TextBox::new(&self.st.folder_name(id));
+        t.select_all();
+        self.st.drafts.insert(Field::Group, t);
     }
 
     /// The colour under the pointer, and the click that takes it.

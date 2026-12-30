@@ -81,6 +81,8 @@ pub enum Tick {
     Edge,
     /// Is the window on the pointer still wanted there?
     Haul,
+    /// An app has been held above another for long enough to go into it.
+    Merge,
     /// Icons of what is being started hop again.
     Hop,
     Switcher,
@@ -276,6 +278,8 @@ pub struct App {
     bubble: (isize, Bubble),
     /// The last version of a screenshot that is being drawn on.
     pub sketch: Option<u64>,
+    /// What the app that is dragged along the bar is above of.
+    pub merging: Option<String>,
     /// What is being dragged into another program.
     pub taking: Option<crate::clips::Taking>,
     /// Bring what is selected into view after the next painting.
@@ -409,6 +413,7 @@ impl App {
             shots: Default::default(),
             bubble: Default::default(),
             sketch: None,
+            merging: None,
             taking: None,
             reveal: false,
             apps_at: None,
@@ -766,6 +771,7 @@ impl App {
                 }
             }
             Tick::Haul => self.haul(),
+            Tick::Merge => self.merge_ready(),
             Tick::Look => {
                 // Nothing is seen with the display off: it is looked at again when it comes back.
                 if !self.visible {
@@ -1169,6 +1175,7 @@ impl App {
     }
     /// Let the icon of an app feel something, wherever it can be seen.
     pub fn poke(&mut self, id: &str, p: Poke) {
+        let id = &self.st.stand_in(id);
         for s in self.screens.iter_mut().filter(|s| s.side == Side::Here) {
             let _ = s.with(&self.st, self.motion, Slot::Bar(Island::Apps), |cx, s| s.page.poke(cx, id, p));
         }
@@ -1933,7 +1940,8 @@ impl App {
             smooth_core::tasks::pins_first(&mut st.order, &pins);
             self.pins_were.clone_from(&pins);
         }
-        let tasks = smooth_core::tasks::arrange(&mut st.order, &pins, &pairs, &st.cfg.bar.hidden_apps);
+        let mut tasks = smooth_core::tasks::arrange(&mut st.order, &pins, &pairs, &st.cfg.bar.hidden_apps);
+        st.sort_groups(&mut tasks);
         for id in owner.values() {
             if id.contains(":\\") && !st.apps.iter().any(|a| a.id == *id) && !st.names.contains_key(id) {
                 st.names.insert(id.clone(), util::file_stem(id));
@@ -1966,6 +1974,10 @@ impl App {
         }
         self.recent.retain(|h| wins::exists(*h));
         self.activated();
+        // A group can dissolve while it is open.
+        if matches!(self.panel(), Some(What::Group(id)) if !self.st.folders.iter().any(|g| g.id == *id)) {
+            self.close(true);
+        }
         // The last window of the app that is being looked at is gone, so there is nothing to look at.
         if matches!(self.panel(), Some(What::Windows(id)) if !self.st.owner.values().any(|o| o == id)) {
             self.close(!self.soft);
@@ -2444,18 +2456,20 @@ impl App {
             What::Widget(i) => *i,
             What::Weather | What::Quick(_) => Island::Status,
             What::Start if self.st.cfg.bar.floating_panels => Island::Apps,
-            What::Windows(_) => Island::Apps,
+            What::Windows(_) | What::Group(_) => Island::Apps,
             _ => Island::Pill,
         };
         let from = from.or_else(|| {
             let s = self.screen(monitor)?;
-            if !self.st.cfg.bar.floating_panels || crate::overlay::panel_owner(&what).is_none() {
+            let group = matches!(what, What::Group(_));
+            if !group && (!self.st.cfg.bar.floating_panels || crate::overlay::panel_owner(&what).is_none()) {
                 return s.island(island).or_else(|| s.island(Island::Pill));
             }
             // Keyboard shortcuts and deeper Quick settings pages use the same button as a click.
             let target = if matches!(what, What::Quick(_)) { &What::Quick(Quick::Main) } else { &what };
             let bar = s.surface(Slot::Bar(island)).or_else(|| s.surface(Slot::Bar(Island::Pill)))?;
-            let button = bar.page.out.spots.iter().find(|b| matches!(&b.act, Act::Toggle(w) if w == target));
+            // A group that has no room on the bar is behind the button for the rest.
+            let button = bar.page.out.spots.iter().find(|b| matches!(&b.act, Act::Toggle(w) if w == target || group && *w == What::Widget(Island::Apps)));
             Some(button.map_or(bar.rect, |b| b.r.offset(bar.rect.x, bar.rect.y)))
         });
         if self.game && matches!(what, What::Start | What::Switcher) {
@@ -2541,6 +2555,10 @@ impl App {
                 }
             }
             What::Clips => self.open_clips(),
+            What::Group(id) => {
+                self.st.renaming = Some(*id);
+                self.name_draft();
+            }
             What::Home => {
                 self.st.day = self.st.today();
                 self.st.now = util::local_now();
@@ -3105,7 +3123,8 @@ impl App {
             self.apps_at = None;
             self.refresh_apps();
         }
-        if was.bar.pins != now.bar.pins || was.bar.hidden_apps != now.bar.hidden_apps {
+        let sorted = |b: &smooth_core::config::Bar| (b.groups.clone(), b.smart_groups, b.loose_apps.clone());
+        if was.bar.pins != now.bar.pins || was.bar.hidden_apps != now.bar.hidden_apps || sorted(&was.bar) != sorted(&now.bar) {
             self.windows();
         }
         if was.bar.pins != now.bar.pins || was.bar.start_pins != now.bar.start_pins {
